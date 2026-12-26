@@ -8,33 +8,82 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+
+import {
+  S3Client,
+  PutObjectCommand
+} from '@aws-sdk/client-s3';
+
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { User, Vehicle, Booking } from './models.js';
-import { auth, allow } from './middleware.js';
+
+import {
+  User,
+  Vehicle,
+  Booking
+} from './models.js';
+
+import {
+  auth,
+  allow
+} from './middleware.js';
 
 const app = express();
+
+/* =====================================================
+   1. CORS CONFIGURATION
+===================================================== */
 
 const allowedOrigins = [
   'https://jawilnjondil.vercel.app',
   'http://localhost:5173'
 ];
 
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true;
+
+  if (allowedOrigins.includes(origin)) {
+    return true;
+  }
+
+  // Mengizinkan preview deployment Vercel proyek ini.
+  return /^https:\/\/jawilnjondil-[a-z0-9-]+-miruuws-projects\.vercel\.app$/.test(origin);
+};
+
 const corsOptions = {
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (isAllowedOrigin(origin)) {
       return callback(null, true);
     }
 
-    return callback(new Error('Origin tidak diizinkan oleh CORS'));
+    return callback(
+      new Error(`Origin tidak diizinkan CORS: ${origin}`)
+    );
   },
+
   credentials: false,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+
+  methods: [
+    'GET',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'OPTIONS'
+  ],
+
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization'
+  ],
+
+  optionsSuccessStatus: 204
 };
 
 app.use(cors(corsOptions));
-app.options(/.*/, cors(corsOptions));
+
+/* =====================================================
+   2. CLOUDFLARE R2 CONFIGURATION
+===================================================== */
 
 const r2Ready = Boolean(
   process.env.R2_ACCOUNT_ID &&
@@ -47,7 +96,9 @@ const r2Ready = Boolean(
 const r2 = r2Ready
   ? new S3Client({
       region: 'auto',
+
       endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+
       credentials: {
         accessKeyId: process.env.R2_ACCESS_KEY_ID,
         secretAccessKey: process.env.R2_SECRET_ACCESS_KEY
@@ -55,8 +106,15 @@ const r2 = r2Ready
     })
   : null;
 
+/* =====================================================
+   3. MIDDLEWARE
+===================================================== */
+
 app.use(helmet());
-app.use(express.json({ limit: '1mb' }));
+
+app.use(express.json({
+  limit: '1mb'
+}));
 
 app.use('/api/auth', rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -64,6 +122,10 @@ app.use('/api/auth', rateLimit({
 }));
 
 const port = process.env.PORT || 5000;
+
+/* =====================================================
+   4. HELPER FUNCTIONS
+===================================================== */
 
 const safeUser = u => ({
   id: u._id,
@@ -74,22 +136,37 @@ const safeUser = u => ({
 });
 
 const tokenFor = u => jwt.sign(
-  { sub: u._id.toString(), role: u.role },
+  {
+    sub: u._id.toString(),
+    role: u.role
+  },
   process.env.JWT_SECRET,
-  { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+  {
+    expiresIn: process.env.JWT_EXPIRES_IN || '7d'
+  }
 );
 
 const asyncRoute = fn => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
-const dateOnly = d => new Date(`${d}T00:00:00.000Z`);
-const dayAfter = d => new Date(dateOnly(d).getTime() + 86400000);
+const dateOnly = d =>
+  new Date(`${d}T00:00:00.000Z`);
+
+const dayAfter = d =>
+  new Date(dateOnly(d).getTime() + 86400000);
 
 const overlap = (aStart, aEnd, bStart, bEnd) =>
   new Date(aStart) < new Date(bEnd) &&
   new Date(aEnd) > new Date(bStart);
 
-const activeStatuses = ['pending', 'confirmed'];
+const activeStatuses = [
+  'pending',
+  'confirmed'
+];
+
+/* =====================================================
+   5. BOOKING CONFLICT CHECK
+===================================================== */
 
 async function conflictCheck({
   vehicle,
@@ -99,30 +176,65 @@ async function conflictCheck({
   excludeId = null
 }) {
   const query = {
-    status: { $in: activeStatuses },
-    startDate: { $lt: dayAfter(endDate) },
-    endDate: { $gte: dateOnly(startDate) }
+    status: {
+      $in: activeStatuses
+    },
+
+    startDate: {
+      $lt: dayAfter(endDate)
+    },
+
+    endDate: {
+      $gte: dateOnly(startDate)
+    }
   };
 
-  if (excludeId) query._id = { $ne: excludeId };
+  if (excludeId) {
+    query._id = {
+      $ne: excludeId
+    };
+  }
 
-  if (vehicle && await Booking.exists({ ...query, vehicle })) {
+  if (
+    vehicle &&
+    await Booking.exists({
+      ...query,
+      vehicle
+    })
+  ) {
     return 'Kendaraan sudah memiliki pesanan pada rentang tanggal tersebut.';
   }
 
-  if (driver && await Booking.exists({ ...query, driver })) {
+  if (
+    driver &&
+    await Booking.exists({
+      ...query,
+      driver
+    })
+  ) {
     return 'Sopir sudah memiliki penugasan pada rentang tanggal tersebut.';
   }
 
   return null;
 }
 
+/* =====================================================
+   6. CREATE INITIAL OWNER
+===================================================== */
+
 async function seedOwner() {
   const email = process.env.OWNER_EMAIL?.toLowerCase();
   const password = process.env.OWNER_PASSWORD;
 
-  if (email && password && !await User.exists({ email })) {
-    const passwordHash = await bcrypt.hash(password, 12);
+  if (
+    email &&
+    password &&
+    !await User.exists({ email })
+  ) {
+    const passwordHash = await bcrypt.hash(
+      password,
+      12
+    );
 
     await User.create({
       name: process.env.OWNER_NAME || 'Owner',
@@ -135,6 +247,10 @@ async function seedOwner() {
   }
 }
 
+/* =====================================================
+   7. HEALTH CHECK
+===================================================== */
+
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
@@ -142,10 +258,24 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.post('/api/auth/register', asyncRoute(async (req, res) => {
-  const { name, email, password, phone = '' } = req.body;
+/* =====================================================
+   8. AUTH REGISTER
+===================================================== */
 
-  if (!name || !email || !password || password.length < 8) {
+app.post('/api/auth/register', asyncRoute(async (req, res) => {
+  const {
+    name,
+    email,
+    password,
+    phone = ''
+  } = req.body;
+
+  if (
+    !name ||
+    !email ||
+    !password ||
+    password.length < 8
+  ) {
     return res.status(400).json({
       message: 'Nama, email, dan password minimal 8 karakter wajib diisi.'
     });
@@ -154,14 +284,21 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const normalized = email.toLowerCase().trim();
 
   if (await User.exists({ email: normalized })) {
-    return res.status(409).json({ message: 'Email sudah terdaftar.' });
+    return res.status(409).json({
+      message: 'Email sudah terdaftar.'
+    });
   }
 
   const user = await User.create({
     name,
     email: normalized,
     phone,
-    passwordHash: await bcrypt.hash(password, 12),
+
+    passwordHash: await bcrypt.hash(
+      password,
+      12
+    ),
+
     role: 'customer'
   });
 
@@ -171,17 +308,33 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   });
 }));
 
+/* =====================================================
+   9. AUTH LOGIN
+===================================================== */
+
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const user = await User.findOne({
-    email: String(req.body.email || '').toLowerCase().trim()
+    email: String(req.body.email || '')
+      .toLowerCase()
+      .trim()
   });
 
-  if (!user || !await bcrypt.compare(req.body.password || '', user.passwordHash)) {
-    return res.status(401).json({ message: 'Email atau password salah.' });
+  if (
+    !user ||
+    !await bcrypt.compare(
+      req.body.password || '',
+      user.passwordHash
+    )
+  ) {
+    return res.status(401).json({
+      message: 'Email atau password salah.'
+    });
   }
 
   if (!user.active) {
-    return res.status(403).json({ message: 'Akun dinonaktifkan.' });
+    return res.status(403).json({
+      message: 'Akun dinonaktifkan.'
+    });
   }
 
   res.json({
@@ -190,41 +343,88 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
   });
 }));
 
+/* =====================================================
+   10. AUTH CURRENT USER
+===================================================== */
+
 app.get('/api/auth/me', auth, (req, res) => {
-  res.json({ user: safeUser(req.user) });
+  res.json({
+    user: safeUser(req.user)
+  });
 });
 
+/* =====================================================
+   11. PUBLIC VEHICLE LIST
+===================================================== */
+
 app.get('/api/vehicles', asyncRoute(async (req, res) => {
-  const filter = { active: true };
+  const filter = {
+    active: true
+  };
 
-  if (req.query.category) filter.category = req.query.category;
+  if (req.query.category) {
+    filter.category = req.query.category;
+  }
 
-  res.json(await Vehicle.find(filter).sort({ category: 1, name: 1 }));
+  const vehicles = await Vehicle.find(filter)
+    .sort({
+      category: 1,
+      name: 1
+    });
+
+  res.json(vehicles);
 }));
 
-app.get('/api/calendar', asyncRoute(async (req, res) => {
-  const { from, to } = req.query;
+/* =====================================================
+   12. PUBLIC BOOKING CALENDAR
+===================================================== */
 
-  if (!from || !to || new Date(from) > new Date(to)) {
-    return res.status(400).json({ message: 'Rentang tanggal tidak valid.' });
+app.get('/api/calendar', asyncRoute(async (req, res) => {
+  const {
+    from,
+    to
+  } = req.query;
+
+  if (
+    !from ||
+    !to ||
+    new Date(from) > new Date(to)
+  ) {
+    return res.status(400).json({
+      message: 'Rentang tanggal tidak valid.'
+    });
   }
 
   const bookings = await Booking.find({
-    status: { $in: activeStatuses },
-    startDate: { $lt: dayAfter(to) },
-    endDate: { $gte: dateOnly(from) }
+    status: {
+      $in: activeStatuses
+    },
+
+    startDate: {
+      $lt: dayAfter(to)
+    },
+
+    endDate: {
+      $gte: dateOnly(from)
+    }
   })
     .populate('vehicle', 'name category plateNumber')
     .select('vehicle startDate endDate serviceType status');
 
-  res.json(bookings.map(b => ({
-    vehicle: b.vehicle,
-    startDate: b.startDate,
-    endDate: b.endDate,
-    serviceType: b.serviceType,
-    status: b.status
-  })));
+  res.json(
+    bookings.map(b => ({
+      vehicle: b.vehicle,
+      startDate: b.startDate,
+      endDate: b.endDate,
+      serviceType: b.serviceType,
+      status: b.status
+    }))
+  );
 }));
+
+/* =====================================================
+   13. CUSTOMER CREATE BOOKING
+===================================================== */
 
 app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) => {
   const {
@@ -240,7 +440,10 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     customerNote = ''
   } = req.body;
 
-  const vehicle = await Vehicle.findOne({ _id: vehicleId, active: true });
+  const vehicle = await Vehicle.findOne({
+    _id: vehicleId,
+    active: true
+  });
 
   if (!vehicle) {
     return res.status(404).json({
@@ -255,20 +458,30 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     !pickup?.trim() ||
     !destination?.trim()
   ) {
-    return res.status(400).json({ message: 'Data pemesanan belum lengkap.' });
+    return res.status(400).json({
+      message: 'Data pemesanan belum lengkap.'
+    });
   }
 
   if (
     dateOnly(startDate) > dateOnly(endDate) ||
-    dateOnly(startDate) < dateOnly(new Date().toISOString().slice(0, 10))
+    dateOnly(startDate) < dateOnly(
+      new Date().toISOString().slice(0, 10)
+    )
   ) {
-    return res.status(400).json({ message: 'Tanggal perjalanan tidak valid.' });
+    return res.status(400).json({
+      message: 'Tanggal perjalanan tidak valid.'
+    });
   }
 
   const count = Number(passengerCount);
   const seatCount = Number(seats);
 
-  if (!Number.isInteger(count) || count < 1 || count > vehicle.capacity) {
+  if (
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > vehicle.capacity
+  ) {
     return res.status(400).json({
       message: `Jumlah penumpang harus 1 sampai ${vehicle.capacity}.`
     });
@@ -276,12 +489,21 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
 
   if (
     serviceType === 'travel' &&
-    (!Number.isInteger(seatCount) || seatCount < 1 || seatCount > vehicle.capacity)
+    (
+      !Number.isInteger(seatCount) ||
+      seatCount < 1 ||
+      seatCount > vehicle.capacity
+    )
   ) {
-    return res.status(400).json({ message: 'Jumlah kursi tidak valid.' });
+    return res.status(400).json({
+      message: 'Jumlah kursi tidak valid.'
+    });
   }
 
-  if (serviceType === 'rental' && count > vehicle.capacity) {
+  if (
+    serviceType === 'rental' &&
+    count > vehicle.capacity
+  ) {
     return res.status(400).json({
       message: 'Jumlah penumpang melebihi kapasitas armada.'
     });
@@ -293,17 +515,27 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     endDate
   });
 
-  if (clash) return res.status(409).json({ message: clash });
+  if (clash) {
+    return res.status(409).json({
+      message: clash
+    });
+  }
 
   const days = Math.floor(
-    (dateOnly(endDate) - dateOnly(startDate)) / 86400000
+    (
+      dateOnly(endDate) -
+      dateOnly(startDate)
+    ) / 86400000
   ) + 1;
 
   const totalPrice = serviceType === 'rental'
     ? Number(vehicle.pricePerDay || 0) * days
     : Number(vehicle.pricePerSeat || 0) * seatCount;
 
-  if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
+  if (
+    !Number.isFinite(totalPrice) ||
+    totalPrice <= 0
+  ) {
     return res.status(400).json({
       message: 'Harga untuk jenis layanan ini belum diatur owner.'
     });
@@ -313,41 +545,74 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
 
   const booking = await Booking.create({
     code,
+
     customer: req.user._id,
     vehicle: vehicle._id,
+
     serviceType,
+
     startDate: dateOnly(startDate),
     endDate: dateOnly(endDate),
+
     pickup: String(pickup).trim(),
     destination: String(destination).trim(),
-    contactPhone: String(contactPhone).trim().slice(0, 24),
+
+    contactPhone: String(contactPhone)
+      .trim()
+      .slice(0, 24),
+
     passengerCount: count,
-    seats: serviceType === 'travel' ? seatCount : 0,
-    customerNote: String(customerNote).slice(0, 1000),
+
+    seats: serviceType === 'travel'
+      ? seatCount
+      : 0,
+
+    customerNote: String(customerNote)
+      .slice(0, 1000),
+
     totalPrice,
+
     paymentMethod: 'whatsapp',
     paymentStatus: 'unpaid',
+
     dpPercent: 0,
     dpAmount: 0,
     remainingAmount: totalPrice,
+
     status: 'pending'
   });
 
-  await booking.populate('vehicle', 'name category plateNumber');
+  await booking.populate(
+    'vehicle',
+    'name category plateNumber'
+  );
 
-  res.status(201).json({ booking });
+  res.status(201).json({
+    booking
+  });
 }));
+
+/* =====================================================
+   14. CUSTOMER BOOKING HISTORY
+===================================================== */
 
 app.get('/api/bookings/mine', auth, allow('customer'), asyncRoute(async (req, res) => {
-  res.json(
-    await Booking.find({ customer: req.user._id })
-      .populate('vehicle', 'name category')
-      .populate('driver', 'name phone')
-      .sort({ createdAt: -1 })
-  );
+  const bookings = await Booking.find({
+    customer: req.user._id
+  })
+    .populate('vehicle', 'name category')
+    .populate('driver', 'name phone')
+    .sort({
+      createdAt: -1
+    });
+
+  res.json(bookings);
 }));
 
-// Cloudflare R2 upload URL
+/* =====================================================
+   15. CLOUDFLARE R2 PRESIGNED UPLOAD
+===================================================== */
+
 app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (req, res) => {
   if (!r2Ready) {
     return res.status(503).json({
@@ -355,8 +620,16 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
     });
   }
 
-  const { fileName, contentType } = req.body || {};
-  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+  const {
+    fileName,
+    contentType
+  } = req.body || {};
+
+  const allowed = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ];
 
   if (!allowed.includes(contentType)) {
     return res.status(400).json({
@@ -364,13 +637,20 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
     });
   }
 
-  if (typeof fileName !== 'string' || !fileName.trim()) {
-    return res.status(400).json({ message: 'Nama file tidak valid.' });
+  if (
+    typeof fileName !== 'string' ||
+    !fileName.trim()
+  ) {
+    return res.status(400).json({
+      message: 'Nama file tidak valid.'
+    });
   }
 
   const ext = contentType === 'image/jpeg'
     ? 'jpg'
-    : contentType === 'image/png' ? 'png' : 'webp';
+    : contentType === 'image/png'
+      ? 'png'
+      : 'webp';
 
   const key = `vehicles/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
 
@@ -380,8 +660,16 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
     ContentType: contentType
   });
 
-  const uploadUrl = await getSignedUrl(r2, command, { expiresIn: 300 });
-  const publicBase = process.env.R2_PUBLIC_URL.replace(/\/$/, '');
+  const uploadUrl = await getSignedUrl(
+    r2,
+    command,
+    {
+      expiresIn: 300
+    }
+  );
+
+  const publicBase = process.env.R2_PUBLIC_URL
+    .replace(/\/$/, '');
 
   res.json({
     uploadUrl,
@@ -390,15 +678,51 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
   });
 }));
 
+/* =====================================================
+   16. OWNER DASHBOARD OVERVIEW
+===================================================== */
+
 app.get('/api/owner/overview', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const [vehicles, drivers, pending, confirmed, revenue] = await Promise.all([
+  const [
+    vehicles,
+    drivers,
+    pending,
+    confirmed,
+    revenue
+  ] = await Promise.all([
     Vehicle.countDocuments(),
-    User.countDocuments({ role: 'driver' }),
-    Booking.countDocuments({ status: 'pending' }),
-    Booking.countDocuments({ status: 'confirmed' }),
+
+    User.countDocuments({
+      role: 'driver'
+    }),
+
+    Booking.countDocuments({
+      status: 'pending'
+    }),
+
+    Booking.countDocuments({
+      status: 'confirmed'
+    }),
+
     Booking.aggregate([
-      { $match: { status: { $in: ['confirmed', 'completed'] } } },
-      { $group: { _id: null, total: { $sum: '$totalPrice' } } }
+      {
+        $match: {
+          status: {
+            $in: [
+              'confirmed',
+              'completed'
+            ]
+          }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          total: {
+            $sum: '$totalPrice'
+          }
+        }
+      }
     ])
   ]);
 
@@ -411,33 +735,63 @@ app.get('/api/owner/overview', auth, allow('owner'), asyncRoute(async (req, res)
   });
 }));
 
+/* =====================================================
+   17. OWNER VEHICLE LIST
+===================================================== */
+
 app.get('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res) => {
-  res.json(await Vehicle.find().sort({ createdAt: -1 }));
+  const vehicles = await Vehicle.find()
+    .sort({
+      createdAt: -1
+    });
+
+  res.json(vehicles);
 }));
+
+/* =====================================================
+   18. OWNER ADD VEHICLE
+===================================================== */
 
 app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const v = await Vehicle.create(req.body);
-  res.status(201).json(v);
+  const vehicle = await Vehicle.create(req.body);
+
+  res.status(201).json(vehicle);
 }));
+
+/* =====================================================
+   19. OWNER UPDATE VEHICLE
+===================================================== */
 
 app.put('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const v = await Vehicle.findByIdAndUpdate(
+  const vehicle = await Vehicle.findByIdAndUpdate(
     req.params.id,
     req.body,
-    { new: true, runValidators: true }
+    {
+      new: true,
+      runValidators: true
+    }
   );
 
-  if (!v) {
-    return res.status(404).json({ message: 'Armada tidak ditemukan.' });
+  if (!vehicle) {
+    return res.status(404).json({
+      message: 'Armada tidak ditemukan.'
+    });
   }
 
-  res.json(v);
+  res.json(vehicle);
 }));
+
+/* =====================================================
+   20. OWNER DELETE / DEACTIVATE VEHICLE
+===================================================== */
 
 app.delete('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
   const used = await Booking.exists({
     vehicle: req.params.id,
-    status: { $in: activeStatuses }
+
+    status: {
+      $in: activeStatuses
+    }
   });
 
   if (used) {
@@ -446,160 +800,328 @@ app.delete('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (re
     });
   }
 
-  await Vehicle.findByIdAndUpdate(req.params.id, { active: false });
+  await Vehicle.findByIdAndUpdate(
+    req.params.id,
+    {
+      active: false
+    }
+  );
 
-  res.json({ message: 'Armada dinonaktifkan.' });
+  res.json({
+    message: 'Armada dinonaktifkan.'
+  });
 }));
+
+/* =====================================================
+   21. OWNER DRIVER LIST
+===================================================== */
 
 app.get('/api/owner/drivers', auth, allow('owner'), asyncRoute(async (req, res) => {
-  res.json(
-    await User.find({ role: 'driver' })
-      .select('-passwordHash')
-      .sort({ name: 1 })
-  );
+  const drivers = await User.find({
+    role: 'driver'
+  })
+    .select('-passwordHash')
+    .sort({
+      name: 1
+    });
+
+  res.json(drivers);
 }));
 
-app.post('/api/owner/drivers', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const { name, email, password, phone = '' } = req.body;
+/* =====================================================
+   22. OWNER ADD DRIVER
+===================================================== */
 
-  if (!name || !email || !password || password.length < 8) {
+app.post('/api/owner/drivers', auth, allow('owner'), asyncRoute(async (req, res) => {
+  const {
+    name,
+    email,
+    password,
+    phone = ''
+  } = req.body;
+
+  if (
+    !name ||
+    !email ||
+    !password ||
+    password.length < 8
+  ) {
     return res.status(400).json({
       message: 'Nama, email, dan password minimal 8 karakter wajib diisi.'
     });
   }
 
-  if (await User.exists({ email: email.toLowerCase() })) {
-    return res.status(409).json({ message: 'Email sudah digunakan.' });
+  const normalizedEmail = email.toLowerCase().trim();
+
+  if (await User.exists({
+    email: normalizedEmail
+  })) {
+    return res.status(409).json({
+      message: 'Email sudah digunakan.'
+    });
   }
 
-  const u = await User.create({
+  const user = await User.create({
     name,
-    email: email.toLowerCase(),
+    email: normalizedEmail,
     phone,
-    passwordHash: await bcrypt.hash(password, 12),
+
+    passwordHash: await bcrypt.hash(
+      password,
+      12
+    ),
+
     role: 'driver'
   });
 
-  res.status(201).json(safeUser(u));
-}));
-
-app.get('/api/owner/bookings', auth, allow('owner'), asyncRoute(async (req, res) => {
-  res.json(
-    await Booking.find()
-      .populate('customer', 'name email phone')
-      .populate('vehicle', 'name category plateNumber')
-      .populate('driver', 'name')
-      .sort({ createdAt: -1 })
+  res.status(201).json(
+    safeUser(user)
   );
 }));
 
-app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const b = await Booking.findById(req.params.id);
+/* =====================================================
+   23. OWNER BOOKING LIST
+===================================================== */
 
-  if (!b) {
-    return res.status(404).json({ message: 'Pesanan tidak ditemukan.' });
+app.get('/api/owner/bookings', auth, allow('owner'), asyncRoute(async (req, res) => {
+  const bookings = await Booking.find()
+    .populate('customer', 'name email phone')
+    .populate('vehicle', 'name category plateNumber')
+    .populate('driver', 'name')
+    .sort({
+      createdAt: -1
+    });
+
+  res.json(bookings);
+}));
+
+/* =====================================================
+   24. OWNER UPDATE BOOKING AND PAYMENT
+===================================================== */
+
+app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
+  const booking = await Booking.findById(
+    req.params.id
+  );
+
+  if (!booking) {
+    return res.status(404).json({
+      message: 'Pesanan tidak ditemukan.'
+    });
   }
 
-  const { status, driverId, paymentStatus, amountPaid, paymentNote, ownerNote } = req.body;
+  const {
+    status,
+    driverId,
+    paymentStatus,
+    amountPaid,
+    paymentNote,
+    ownerNote
+  } = req.body;
+
+  const validStatuses = [
+    'pending',
+    'confirmed',
+    'rejected',
+    'completed',
+    'cancelled'
+  ];
+
+  const validPaymentStatuses = [
+    'unpaid',
+    'paid',
+    'failed',
+    'refunded'
+  ];
 
   if (
     status &&
-    !['pending', 'confirmed', 'rejected', 'completed', 'cancelled'].includes(status)
+    !validStatuses.includes(status)
   ) {
-    return res.status(400).json({ message: 'Status tidak valid.' });
+    return res.status(400).json({
+      message: 'Status tidak valid.'
+    });
+  }
+
+  if (
+    paymentStatus &&
+    !validPaymentStatuses.includes(paymentStatus)
+  ) {
+    return res.status(400).json({
+      message: 'Status pembayaran tidak valid.'
+    });
   }
 
   if (driverId) {
-    const d = await User.findOne({
+    const driver = await User.findOne({
       _id: driverId,
       role: 'driver',
       active: true
     });
 
-    if (!d) {
-      return res.status(400).json({ message: 'Sopir tidak ditemukan.' });
+    if (!driver) {
+      return res.status(400).json({
+        message: 'Sopir tidak ditemukan.'
+      });
     }
 
     const clash = await conflictCheck({
-      driver: d._id,
-      startDate: b.startDate.toISOString().slice(0, 10),
-      endDate: b.endDate.toISOString().slice(0, 10),
-      excludeId: b._id
+      driver: driver._id,
+
+      startDate: booking.startDate
+        .toISOString()
+        .slice(0, 10),
+
+      endDate: booking.endDate
+        .toISOString()
+        .slice(0, 10),
+
+      excludeId: booking._id
     });
 
-    if (clash) return res.status(409).json({ message: clash });
+    if (clash) {
+      return res.status(409).json({
+        message: clash
+      });
+    }
 
-    b.driver = d._id;
+    booking.driver = driver._id;
   }
 
   if (status === 'confirmed') {
     const clash = await conflictCheck({
-      vehicle: b.vehicle,
-      startDate: b.startDate.toISOString().slice(0, 10),
-      endDate: b.endDate.toISOString().slice(0, 10),
-      excludeId: b._id
+      vehicle: booking.vehicle,
+
+      startDate: booking.startDate
+        .toISOString()
+        .slice(0, 10),
+
+      endDate: booking.endDate
+        .toISOString()
+        .slice(0, 10),
+
+      excludeId: booking._id
     });
 
-    if (clash) return res.status(409).json({ message: clash });
+    if (clash) {
+      return res.status(409).json({
+        message: clash
+      });
+    }
   }
 
-  if (status) b.status = status;
-
-  if (paymentStatus && ['unpaid', 'failed', 'refunded'].includes(paymentStatus)) {
-    b.paymentStatus = paymentStatus;
+  if (status) {
+    booking.status = status;
   }
 
-  if (amountPaid !== undefined) b.amountPaid = amountPaid;
-  if (paymentNote !== undefined) b.paymentNote = paymentNote;
-  if (ownerNote !== undefined) b.ownerNote = ownerNote;
+  // Simpan status pembayaran, termasuk paid.
+  if (paymentStatus) {
+    booking.paymentStatus = paymentStatus;
 
-  if (paymentStatus === 'paid') {
-    b.paidAt = new Date();
+    if (paymentStatus === 'paid') {
+      booking.paidAt = new Date();
+    }
   }
 
-  await b.save();
+  if (amountPaid !== undefined) {
+    const paid = Number(amountPaid);
 
-  res.json(await b.populate('customer vehicle driver'));
+    if (
+      !Number.isFinite(paid) ||
+      paid < 0
+    ) {
+      return res.status(400).json({
+        message: 'Jumlah pembayaran tidak valid.'
+      });
+    }
+
+    booking.amountPaid = paid;
+  }
+
+  if (paymentNote !== undefined) {
+    booking.paymentNote = paymentNote;
+  }
+
+  if (ownerNote !== undefined) {
+    booking.ownerNote = ownerNote;
+  }
+
+  await booking.save();
+
+  await booking.populate(
+    'customer vehicle driver'
+  );
+
+  res.json(booking);
 }));
+
+/* =====================================================
+   25. DRIVER TRIP LIST
+===================================================== */
 
 app.get('/api/driver/trips', auth, allow('driver'), asyncRoute(async (req, res) => {
-  res.json(
-    await Booking.find({ driver: req.user._id })
-      .populate('customer', 'name phone')
-      .populate('vehicle', 'name category plateNumber')
-      .sort({ startDate: 1 })
-  );
+  const trips = await Booking.find({
+    driver: req.user._id
+  })
+    .populate('customer', 'name phone')
+    .populate('vehicle', 'name category plateNumber')
+    .sort({
+      startDate: 1
+    });
+
+  res.json(trips);
 }));
 
+/* =====================================================
+   26. DRIVER UPDATE TRIP STATUS
+===================================================== */
+
 app.patch('/api/driver/trips/:id/status', auth, allow('driver'), asyncRoute(async (req, res) => {
-  const b = await Booking.findOne({
+  const booking = await Booking.findOne({
     _id: req.params.id,
     driver: req.user._id
   });
 
-  if (!b) {
-    return res.status(404).json({ message: 'Tugas tidak ditemukan.' });
+  if (!booking) {
+    return res.status(404).json({
+      message: 'Tugas tidak ditemukan.'
+    });
   }
 
-  if (!['confirmed', 'completed'].includes(req.body.status)) {
-    return res.status(400).json({ message: 'Status tidak valid.' });
+  if (
+    !['confirmed', 'completed'].includes(
+      req.body.status
+    )
+  ) {
+    return res.status(400).json({
+      message: 'Status tidak valid.'
+    });
   }
 
-  b.status = req.body.status;
-  await b.save();
+  booking.status = req.body.status;
 
-  res.json(b);
+  await booking.save();
+
+  res.json(booking);
 }));
+
+/* =====================================================
+   27. GLOBAL ERROR HANDLER
+===================================================== */
 
 app.use((err, req, res, next) => {
   console.error(err);
 
   if (err.code === 11000) {
-    return res.status(409).json({ message: 'Data sudah digunakan.' });
+    return res.status(409).json({
+      message: 'Data sudah digunakan.'
+    });
   }
 
   if (err.name === 'ValidationError') {
-    return res.status(400).json({ message: err.message });
+    return res.status(400).json({
+      message: err.message
+    });
   }
 
   if (err.name === 'CastError') {
@@ -608,23 +1130,45 @@ app.use((err, req, res, next) => {
     });
   }
 
-  res.status(500).json({ message: 'Terjadi kesalahan server.' });
+  res.status(500).json({
+    message: 'Terjadi kesalahan server.'
+  });
 });
 
+/* =====================================================
+   28. START SERVER
+===================================================== */
+
 async function start() {
-  if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
-    throw new Error('MONGO_URI dan JWT_SECRET wajib diisi di .env');
+  if (
+    !process.env.MONGO_URI ||
+    !process.env.JWT_SECRET
+  ) {
+    throw new Error(
+      'MONGO_URI dan JWT_SECRET wajib diisi di .env'
+    );
   }
 
-  await mongoose.connect(process.env.MONGO_URI);
+  await mongoose.connect(
+    process.env.MONGO_URI
+  );
+
+  console.log('MongoDB berhasil terhubung.');
+
   await seedOwner();
 
   app.listen(port, () => {
-    console.log(`Jawil Jundil API berjalan di port ${port}`);
+    console.log(
+      `Jawil Jundil API berjalan di port ${port}`
+    );
+
+    console.log(
+      `Cloudflare R2: ${r2Ready ? 'Aktif' : 'Belum dikonfigurasi'}`
+    );
   });
 }
 
-start().catch(e => {
-  console.error(e);
+start().catch(error => {
+  console.error(error);
   process.exit(1);
 });
