@@ -1120,8 +1120,12 @@ app.get('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res)
 ===================================================== */
 
 app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const vehicle = await Vehicle.create(req.body);
+  const payload = { ...req.body };
+  if (typeof payload.imageUrl === 'string') {
+    payload.imageUrl = payload.imageUrl.trim();
+  }
 
+  const vehicle = await Vehicle.create(payload);
   res.status(201).json(vehicle);
 }));
 
@@ -1130,12 +1134,20 @@ app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res
 ===================================================== */
 
 app.put('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
+  const payload = { ...req.body };
+
+  // Simpan URL R2 secara eksplisit bersama perubahan data armada.
+  if (typeof payload.imageUrl === 'string') {
+    payload.imageUrl = payload.imageUrl.trim();
+  }
+
   const vehicle = await Vehicle.findByIdAndUpdate(
     req.params.id,
-    req.body,
+    { $set: payload },
     {
       new: true,
-      runValidators: true
+      runValidators: true,
+      context: 'query'
     }
   );
 

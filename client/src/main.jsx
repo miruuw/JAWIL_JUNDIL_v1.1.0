@@ -553,8 +553,15 @@ function App() {
       return;
     }
 
+    // Gunakan URL dari preview terakhir yang berhasil diunggah.
+    // Ini mencegah state imageUrl yang belum tersinkron mengirim URL foto lama.
+    const finalImageUrl = imagePreview && !imagePreview.startsWith("blob:")
+      ? imagePreview
+      : vehicleForm.imageUrl;
+
     const payload = {
       ...vehicleForm,
+      imageUrl: String(finalImageUrl || "").trim(),
       capacity: Number(vehicleForm.capacity),
       rentalWithDriverPricePerDay: Number(vehicleForm.rentalWithDriverPricePerDay || vehicleForm.pricePerDay || 0),
       rentalWithoutDriverPricePerDay: Number(vehicleForm.rentalWithoutDriverPricePerDay || 0),
@@ -567,7 +574,7 @@ function App() {
     };
 
     try {
-      await request(
+      const savedVehicle = await request(
         editingId ? `/owner/vehicles/${editingId}` : "/owner/vehicles",
         {
           token,
@@ -575,6 +582,16 @@ function App() {
           body: JSON.stringify(payload),
         },
       );
+
+      // Terapkan hasil dari server lebih dahulu agar daftar tidak menampilkan foto lama.
+      if (savedVehicle?._id) {
+        setVehicles((current) => {
+          const exists = current.some((item) => item._id === savedVehicle._id);
+          return exists
+            ? current.map((item) => item._id === savedVehicle._id ? savedVehicle : item)
+            : [savedVehicle, ...current];
+        });
+      }
 
       setVehicleForm(emptyVehicle);
       setImagePreview("");
