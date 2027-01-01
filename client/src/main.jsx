@@ -18,6 +18,8 @@ import {
   X,
   MessageCircle,
   Info,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import "./style.css";
 
@@ -259,6 +261,9 @@ function App() {
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
 
+  // Mengatur apakah password pada modal login/register ditampilkan.
+  const [authPasswordVisible, setAuthPasswordVisible] = useState(false);
+
   const [form, setForm] = useState(emptyBooking),
     [authForm, setAuthForm] = useState({
       name: "",
@@ -304,6 +309,7 @@ function App() {
     localStorage.setItem("jj_user", JSON.stringify(d.user));
 
     setModal("");
+    setAuthPasswordVisible(false);
     setNotice("Berhasil masuk.");
   };
 
@@ -770,11 +776,11 @@ function App() {
             </>
           ) : (
             <>
-              <button className="outline" onClick={() => setModal("login")}>
+              <button className="outline" onClick={() => { setAuthPasswordVisible(false); setError(""); setModal("login"); }}>
                 <LogIn size={16} /> Masuk
               </button>
 
-              <button className="primary" onClick={() => setModal("register")}>
+              <button className="primary" onClick={() => { setAuthPasswordVisible(false); setError(""); setModal("register"); }}>
                 Daftar
               </button>
             </>
@@ -1597,7 +1603,13 @@ function App() {
 </footer>
 
       {modal && (
-        <div className="modal-backdrop" onClick={() => setModal("")}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setModal("");
+            setAuthPasswordVisible(false);
+          }}
+        >
           <form
             className="modal"
             onClick={(e) => e.stopPropagation()}
@@ -1606,7 +1618,11 @@ function App() {
             <button
               type="button"
               className="close"
-              onClick={() => setModal("")}
+              onClick={() => {
+                setModal("");
+                setAuthPasswordVisible(false);
+              }}
+              aria-label="Tutup formulir"
             >
               ×
             </button>
@@ -1624,10 +1640,7 @@ function App() {
                   required
                   value={authForm.name}
                   onChange={(e) =>
-                    setAuthForm({
-                      ...authForm,
-                      name: e.target.value,
-                    })
+                    setAuthForm({ ...authForm, name: e.target.value })
                   }
                 />
               </label>
@@ -1638,12 +1651,10 @@ function App() {
               <input
                 required
                 type="email"
+                autoComplete="email"
                 value={authForm.email}
                 onChange={(e) =>
-                  setAuthForm({
-                    ...authForm,
-                    email: e.target.value,
-                  })
+                  setAuthForm({ ...authForm, email: e.target.value })
                 }
               />
             </label>
@@ -1652,12 +1663,11 @@ function App() {
               <label>
                 Nomor telepon
                 <input
+                  type="tel"
+                  autoComplete="tel"
                   value={authForm.phone}
                   onChange={(e) =>
-                    setAuthForm({
-                      ...authForm,
-                      phone: e.target.value,
-                    })
+                    setAuthForm({ ...authForm, phone: e.target.value })
                   }
                 />
               </label>
@@ -1665,29 +1675,44 @@ function App() {
 
             <label>
               Password
-              <input
-                required
-                minLength="8"
-                type="password"
-                value={authForm.password}
-                onChange={(e) =>
-                  setAuthForm({
-                    ...authForm,
-                    password: e.target.value,
-                  })
-                }
-              />
+              <div className="password-field">
+                <input
+                  required
+                  minLength="8"
+                  type={authPasswordVisible ? "text" : "password"}
+                  autoComplete={modal === "register" ? "new-password" : "current-password"}
+                  value={authForm.password}
+                  onChange={(e) =>
+                    setAuthForm({ ...authForm, password: e.target.value })
+                  }
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={authPasswordVisible ? "Sembunyikan password" : "Tampilkan password"}
+                  aria-pressed={authPasswordVisible}
+                  onClick={() => setAuthPasswordVisible((visible) => !visible)}
+                >
+                  {authPasswordVisible ? <EyeOff size={19} /> : <Eye size={19} />}
+                </button>
+              </div>
+              <small className="password-hint">
+                Klik ikon mata untuk menampilkan atau menyembunyikan password.
+              </small>
             </label>
 
-            <button className="primary full">
+            <button className="primary full" type="submit">
               {modal === "register" ? "Daftar" : "Masuk"}
             </button>
 
             <p>
               {modal === "register" ? "Sudah punya akun?" : "Belum punya akun?"}{" "}
               <a
-                onClick={() => {
+                href="#auth-switch"
+                onClick={(e) => {
+                  e.preventDefault();
                   setModal(modal === "register" ? "login" : "register");
+                  setAuthPasswordVisible(false);
                   setError("");
                 }}
               >

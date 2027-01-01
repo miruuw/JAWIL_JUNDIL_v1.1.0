@@ -903,3 +903,67 @@ header .menu {
 .location-error { display: block; color: #b42318; font-size: 12px; line-height: 1.45; }
 
 .map-attribution { display:block; color:#68736c; font-size:10px; line-height:1.4; }
+
+
+/* Toggle tampil/sembunyikan password pada modal login dan register */
+.modal .password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.modal .password-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 45px 12px 11px;
+  border: 1px solid #dfe5df;
+  border-radius: 8px;
+  background: #fff;
+  color: #171a18;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.modal .password-field input:focus {
+  border-color: #168b42;
+  box-shadow: 0 0 0 2px rgba(22, 139, 66, 0.10);
+}
+.modal .password-toggle {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #68736c;
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.modal .password-toggle:hover {
+  background: #edf7f0;
+  color: #168b42;
+}
+.modal .password-toggle:focus-visible {
+  outline: 2px solid #168b42;
+  outline-offset: 2px;
+}
+.modal .password-toggle svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 2;
+}
+.modal .password-hint {
+  display: block;
+  margin-top: 2px;
+  color: #7b847c;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.5;
+}
