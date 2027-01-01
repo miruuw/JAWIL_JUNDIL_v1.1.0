@@ -4,7 +4,6 @@ import {
   BusFront,
   CarFront,
   CalendarDays,
-  MapPin,
   Menu,
   LogIn,
   LogOut,
@@ -12,7 +11,6 @@ import {
   Plus,
   ArrowRight,
   ShieldCheck,
-  ImagePlus,
   Edit3,
   Trash2,
   Save,
@@ -22,12 +20,26 @@ import {
 } from "lucide-react";
 import "./style.css";
 
-const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const PRODUCTION_API_URL = "https://jawil-jundil-api.onrender.com/api";
+const configuredApiUrl = String(import.meta.env.VITE_API_URL || "").trim();
+const localApiUrl = "http://localhost:5000/api";
+
+// Jika Vercel tidak sengaja diberi URL localhost, paksa gunakan API Render.
+const API = (
+  !import.meta.env.DEV &&
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(configuredApiUrl)
+    ? PRODUCTION_API_URL
+    : configuredApiUrl ||
+      (import.meta.env.DEV ? localApiUrl : PRODUCTION_API_URL)
+).replace(/\/+$/, "");
+
 const WA_OWNER = String(import.meta.env.VITE_OWNER_WHATSAPP || "").replace(
   /\D/g,
   "",
 );
+
 const money = (n) => "Rp " + Number(n || 0).toLocaleString("id-ID");
+
 const emptyVehicle = {
   name: "",
   category: "Mobil",
@@ -38,6 +50,7 @@ const emptyVehicle = {
   description: "",
   imageUrl: "",
 };
+
 const emptyBooking = {
   serviceType: "rental",
   vehicleId: "",
@@ -52,28 +65,62 @@ const emptyBooking = {
 };
 
 async function request(path, { token, ...opts } = {}) {
-  const headers = {
-    ...(opts.body instanceof FormData
-      ? {}
-      : { "Content-Type": "application/json" }),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(opts.headers || {}),
-  };
-  const r = await fetch(API + path, { ...opts, headers });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.message || `Permintaan gagal (${r.status})`);
+  const headers = { ...(opts.headers || {}) };
+
+  if (
+    opts.body !== undefined &&
+    opts.body !== null &&
+    !(opts.body instanceof FormData) &&
+    !headers["Content-Type"]
+  ) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const url = `${API}${path.startsWith("/") ? path : `/${path}`}`;
+  let response;
+
+  try {
+    response = await fetch(url, { ...opts, headers });
+  } catch (error) {
+    console.error("API network error:", url, error);
+    throw new Error(
+      `Tidak bisa menghubungi server (${API}). Periksa koneksi Render, URL API Vercel, dan konfigurasi CORS.`,
+    );
+  }
+
+  const raw = await response.text();
+  let data = {};
+
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    data = {
+      message: raw.slice(0, 250) || "Server mengirim respons yang tidak valid.",
+    };
+  }
+
+  if (!response.ok) {
+    throw new Error(data.message || `Permintaan gagal (${response.status})`);
+  }
+
   return data;
 }
+
 function whatsappLink(phone, message) {
   const number = String(phone || "").replace(/\D/g, "");
+
   return number
     ? `https://wa.me/${number}?text=${encodeURIComponent(message)}`
     : "";
 }
+
 function App() {
   const [token, setToken] = useState(
     () => localStorage.getItem("jj_token") || "",
   );
+
   const [user, setUser] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("jj_user") || "null");
@@ -81,14 +128,17 @@ function App() {
       return null;
     }
   });
+
   const [vehicles, setVehicles] = useState([]),
     [bookings, setBookings] = useState([]),
     [drivers, setDrivers] = useState([]),
     [overview, setOverview] = useState({});
+
   const [page, setPage] = useState("home"),
     [modal, setModal] = useState(""),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+
   const [form, setForm] = useState(emptyBooking),
     [authForm, setAuthForm] = useState({
       name: "",
@@ -102,28 +152,49 @@ function App() {
       password: "",
       phone: "",
     });
+
   const [vehicleForm, setVehicleForm] = useState(emptyVehicle),
     [editingId, setEditingId] = useState(""),
     [uploading, setUploading] = useState(false);
+
+  const [imagePreview, setImagePreview] = useState("");
   const [fleetHelp, setFleetHelp] = useState(true);
+
+  // Bersihkan URL preview lokal agar memori browser tidak terus bertambah.
+  useEffect(() => {
+    return () => {
+      if (imagePreview.startsWith("blob:")) {
+        URL.revokeObjectURL(imagePreview);
+      }
+    };
+  }, [imagePreview]);
+
   const today = new Date().toLocaleDateString("en-CA");
+
   const update = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
   const saveSession = (d) => {
     setToken(d.token);
     setUser(d.user);
+
     localStorage.setItem("jj_token", d.token);
     localStorage.setItem("jj_user", JSON.stringify(d.user));
+
     setModal("");
     setNotice("Berhasil masuk.");
   };
+
   const logout = () => {
     setToken("");
     setUser(null);
+
     localStorage.removeItem("jj_token");
     localStorage.removeItem("jj_user");
+
     setBookings([]);
     setPage("home");
   };
+
   async function loadPublic() {
     try {
       setVehicles(await request("/vehicles"));
@@ -131,11 +202,15 @@ function App() {
       setError(e.message);
     }
   }
+
   async function loadRole() {
     if (!token || !user) return;
+
     try {
-      if (user.role === "customer")
+      if (user.role === "customer") {
         setBookings(await request("/bookings/mine", { token }));
+      }
+
       if (user.role === "owner") {
         const [o, v, b, d] = await Promise.all([
           request("/owner/overview", { token }),
@@ -143,57 +218,74 @@ function App() {
           request("/owner/bookings", { token }),
           request("/owner/drivers", { token }),
         ]);
+
         setOverview(o);
         setVehicles(v);
         setBookings(b);
         setDrivers(d);
       }
-      if (user.role === "driver")
+
+      if (user.role === "driver") {
         setBookings(await request("/driver/trips", { token }));
+      }
     } catch (e) {
       setError(e.message);
     }
   }
+
   useEffect(() => {
     loadPublic();
   }, []);
+
   useEffect(() => {
     loadRole();
   }, [token, user?.role]);
+
   async function authSubmit(e) {
     e.preventDefault();
     setError("");
+
     try {
       const d = await request(
         modal === "register" ? "/auth/register" : "/auth/login",
-        { method: "POST", body: JSON.stringify(authForm) },
+        {
+          method: "POST",
+          body: JSON.stringify(authForm),
+        },
       );
+
       saveSession(d);
     } catch (e) {
       setError(e.message);
     }
   }
+
   async function book(e) {
     e.preventDefault();
     setError("");
+
     if (!user) {
       setModal("login");
       setNotice("Silakan masuk atau daftar sebelum mengirim pemesanan.");
       return;
     }
+
     if (!WA_OWNER) {
       setError(
         "Nomor WhatsApp owner belum dikonfigurasi. Owner perlu mengisi VITE_OWNER_WHATSAPP di client/.env.",
       );
       return;
     }
+
     try {
       const d = await request("/bookings", {
         token,
         method: "POST",
         body: JSON.stringify(form),
       });
+
       const b = d.booking;
+
       const msg = [
         "*PERMINTAAN PEMESANAN JAWIL JUNDIL*",
         `Kode booking: ${b.code}`,
@@ -212,60 +304,101 @@ function App() {
         "",
         "Mohon konfirmasi ketersediaan, harga final, dan instruksi pembayaran melalui WhatsApp ini.",
       ].join("\n");
+
       setNotice(
         `Pesanan ${b.code} sudah tercatat. WhatsApp akan dibuka untuk mengirim detail ke owner.`,
       );
+
       window.location.assign(whatsappLink(WA_OWNER, msg));
+
       setForm(emptyBooking);
       await loadRole();
     } catch (e) {
       setError(e.message);
     }
   }
+
   async function uploadImage(file) {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setError("File harus berupa gambar.");
+
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+    if (!allowedTypes.includes(file.type)) {
+      setError("Format gambar harus JPG, PNG, atau WebP.");
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setError("Ukuran gambar maksimal 8 MB.");
+
+    if (file.size <= 0 || file.size > 8 * 1024 * 1024) {
+      setError("Ukuran gambar harus lebih dari 0 dan maksimal 8 MB.");
       return;
     }
+
+    // Tampilkan preview langsung dari file lokal, tanpa menunggu upload R2.
+    const localPreview = URL.createObjectURL(file);
+    setImagePreview(localPreview);
+
     setUploading(true);
     setError("");
+
     try {
-      const signed = await request("/owner/uploads/presign", {
-        token,
-        method: "POST",
-        body: JSON.stringify({ fileName: file.name, contentType: file.type }),
-      });
-      const put = await fetch(signed.uploadUrl, {
+      // Upload melalui backend agar browser tidak perlu mengirim PUT langsung ke R2.
+      const response = await fetch(`${API}/owner/uploads/direct`, {
         method: "PUT",
-        headers: { "Content-Type": file.type },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": file.type,
+        },
         body: file,
       });
-      if (!put.ok)
-        throw new Error(
-          "Unggah ke Cloudflare R2 gagal. Periksa konfigurasi R2 dan CORS bucket.",
-        );
-      setVehicleForm((f) => ({ ...f, imageUrl: signed.publicUrl }));
-      setNotice("Foto kendaraan berhasil diunggah.");
+
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.message || `Upload foto gagal (${response.status}).`);
+      }
+      if (!result.publicUrl) {
+        throw new Error("Server tidak mengembalikan URL publik foto.");
+      }
+
+      setVehicleForm((f) => ({
+        ...f,
+        imageUrl: result.publicUrl,
+      }));
+
+      setImagePreview(result.publicUrl);
+      setNotice(
+        "Foto berhasil diunggah dan siap disimpan bersama data armada.",
+      );
     } catch (e) {
-      setError(e.message);
+      console.error("Upload image error:", e);
+      setError(e.message || "Gagal mengunggah gambar.");
     } finally {
       setUploading(false);
     }
   }
+
   async function saveVehicle(e) {
     e.preventDefault();
     setError("");
+
+    if (uploading) {
+      setError("Tunggu sampai upload gambar selesai.");
+      return;
+    }
+
+    if (imagePreview.startsWith("blob:")) {
+      setError(
+        "Preview gambar masih lokal karena upload belum berhasil. Coba unggah ulang sebelum menyimpan armada.",
+      );
+      return;
+    }
+
     const payload = {
       ...vehicleForm,
       capacity: Number(vehicleForm.capacity),
       pricePerDay: Number(vehicleForm.pricePerDay || 0),
       pricePerSeat: Number(vehicleForm.pricePerSeat || 0),
     };
+
     try {
       await request(
         editingId ? `/owner/vehicles/${editingId}` : "/owner/vehicles",
@@ -275,10 +408,14 @@ function App() {
           body: JSON.stringify(payload),
         },
       );
+
       setVehicleForm(emptyVehicle);
+      setImagePreview("");
       setEditingId("");
+
       await loadRole();
       await loadPublic();
+
       setNotice(
         editingId ? "Data armada diperbarui." : "Armada berhasil ditambahkan.",
       );
@@ -286,8 +423,10 @@ function App() {
       setError(e.message);
     }
   }
+
   function editVehicle(v) {
     setEditingId(v._id);
+
     setVehicleForm({
       name: v.name,
       category: v.category,
@@ -298,41 +437,62 @@ function App() {
       description: v.description || "",
       imageUrl: v.imageUrl || "",
     });
+
+    setImagePreview(v.imageUrl || "");
+
     document
       .getElementById("fleet-manager")
       ?.scrollIntoView({ behavior: "smooth" });
   }
+
   async function deleteVehicle(v) {
     if (
       !window.confirm(
         `Nonaktifkan armada "${v.name}"? Data pesanan lama tetap tersimpan.`,
       )
-    )
+    ) {
       return;
+    }
+
     try {
-      await request(`/owner/vehicles/${v._id}`, { token, method: "DELETE" });
+      await request(`/owner/vehicles/${v._id}`, {
+        token,
+        method: "DELETE",
+      });
+
       await loadRole();
       await loadPublic();
+
       setNotice("Armada dinonaktifkan.");
     } catch (e) {
       setError(e.message);
     }
   }
+
   async function addDriver(e) {
     e.preventDefault();
+
     try {
       await request("/owner/drivers", {
         token,
         method: "POST",
         body: JSON.stringify(driverForm),
       });
-      setDriverForm({ name: "", email: "", password: "", phone: "" });
+
+      setDriverForm({
+        name: "",
+        email: "",
+        password: "",
+        phone: "",
+      });
+
       await loadRole();
       setNotice("Akun sopir berhasil dibuat.");
     } catch (e) {
       setError(e.message);
     }
   }
+
   async function ownerAction(id, payload) {
     try {
       await request(`/owner/bookings/${id}`, {
@@ -340,25 +500,34 @@ function App() {
         method: "PATCH",
         body: JSON.stringify(payload),
       });
+
       await loadRole();
       setNotice("Data pesanan diperbarui.");
     } catch (e) {
       setError(e.message);
     }
   }
+
   const selectedVehicle = vehicles.find((v) => v._id === form.vehicleId);
+
   const estimate = useMemo(() => {
-    if (!selectedVehicle || !form.startDate || !form.endDate) return 0;
-    if (form.serviceType === "travel")
+    if (!selectedVehicle || !form.startDate || !form.endDate) {
+      return 0;
+    }
+
+    if (form.serviceType === "travel") {
       return (
         Number(selectedVehicle.pricePerSeat || 0) * Number(form.seats || 0)
       );
+    }
+
     const days = Math.max(
       1,
       Math.floor(
         (new Date(form.endDate) - new Date(form.startDate)) / 86400000,
       ) + 1,
     );
+
     return Number(selectedVehicle.pricePerDay || 0) * days;
   }, [
     selectedVehicle,
@@ -367,24 +536,25 @@ function App() {
     form.endDate,
     form.seats,
   ]);
+
   return (
     <>
       <header>
         <a className="brand" href="#" onClick={() => setPage("home")}>
-          <span className="logo">
-            <BusFront />
-          </span>
-          <span>
-            <b>JAWIL JUNDIL</b>
-            <small>TRAVEL & RENTAL</small>
-          </span>
+          <img
+            className="brand-logo"
+            src="/jawil-jundil-logo.png"
+            alt="JAWIL JUNDIL Tour & Travel"
+          />
         </a>
+
         <nav>
           <a href="#home">Beranda</a>
           <a href="#armada">Armada</a>
           <a href="#booking">Pesan</a>
           <a href="#about">Tentang</a>
         </nav>
+
         <div className="head-actions">
           {user ? (
             <>
@@ -404,6 +574,7 @@ function App() {
               >
                 {user.name.split(" ")[0]} · {user.role}
               </button>
+
               <button className="icon-btn" onClick={logout} title="Keluar">
                 <LogOut size={18} />
               </button>
@@ -413,32 +584,39 @@ function App() {
               <button className="outline" onClick={() => setModal("login")}>
                 <LogIn size={16} /> Masuk
               </button>
+
               <button className="primary" onClick={() => setModal("register")}>
                 Daftar
               </button>
             </>
           )}
         </div>
+
         <button className="menu">
           <Menu />
         </button>
       </header>
+
       <main id="home">
         <section className="hero">
           <div>
             <span className="eyebrow">TRAVEL & RENTAL KENDARAAN</span>
+
             <h1>
               Perjalanan nyaman,
               <br />
               <em>tujuan sesuai keinginan.</em>
             </h1>
+
             <p>
               Rental kendaraan beserta sopir atau travel per kursi untuk
               perjalanan pribadi, keluarga, dan rombongan.
             </p>
+
             <a className="primary" href="#booking">
               Rencanakan perjalanan <ArrowRight size={17} />
             </a>
+
             <div className="hero-points">
               <span>
                 <ShieldCheck /> Armada terkelola
@@ -448,27 +626,34 @@ function App() {
               </span>
             </div>
           </div>
+
           <div className="hero-visual">
             <div className="orb"></div>
             <div className="road"></div>
+
             <div className="car">
               <CarFront />
             </div>
+
             <div className="bus">
               <BusFront />
             </div>
+
             <b>JAWIL JUNDIL</b>
           </div>
         </section>
+
         <section className="section" id="armada">
           <div className="section-title">
             <span className="eyebrow">PILIH ARMADA</span>
             <h2>Temukan kendaraan yang tepat</h2>
+
             <p>
               Foto, kapasitas, dan harga mengikuti data armada yang dikelola
               owner.
             </p>
           </div>
+
           <div className="fleet">
             {vehicles.filter((v) => v.active !== false).length ? (
               vehicles
@@ -485,15 +670,19 @@ function App() {
                         <CarFront />
                       )}
                     </div>
+
                     <span className="pill">{v.category}</span>
                     <h3>{v.name}</h3>
+
                     <p>
                       {v.capacity} penumpang · {v.plateNumber}
                     </p>
+
                     <p className="vehicle-description">
                       {v.description ||
                         "Informasi kendaraan belum ditambahkan."}
                     </p>
+
                     <strong>
                       {v.pricePerDay
                         ? money(v.pricePerDay) + "/hari"
@@ -501,10 +690,15 @@ function App() {
                           ? money(v.pricePerSeat) + "/kursi"
                           : "Harga dikonfirmasi owner"}
                     </strong>
+
                     <button
                       className="small-btn"
                       onClick={() => {
-                        setForm((f) => ({ ...f, vehicleId: v._id }));
+                        setForm((f) => ({
+                          ...f,
+                          vehicleId: v._id,
+                        }));
+
                         document
                           .getElementById("booking")
                           ?.scrollIntoView({ behavior: "smooth" });
@@ -522,14 +716,17 @@ function App() {
             )}
           </div>
         </section>
+
         <section className="booking-section" id="booking">
           <div>
             <span className="eyebrow">PEMESANAN</span>
+
             <h2>Mulai rencanakan perjalanan</h2>
             <p>
               Isi data perjalanan dengan benar. Permintaan akan disimpan, lalu
               detailnya dikirim ke WhatsApp owner untuk konfirmasi.
             </p>
+
             <div className="service-choice">
               <button
                 type="button"
@@ -538,6 +735,7 @@ function App() {
               >
                 <CarFront /> Sewa kendaraan
               </button>
+
               <button
                 type="button"
                 className={form.serviceType === "travel" ? "selected" : ""}
@@ -547,6 +745,7 @@ function App() {
               </button>
             </div>
           </div>
+
           <form className="booking-form" onSubmit={book}>
             <div className="form-grid">
               <label>
@@ -566,6 +765,7 @@ function App() {
                     ))}
                 </select>
               </label>
+
               <label>
                 Jumlah penumpang
                 <input
@@ -579,6 +779,7 @@ function App() {
                   }
                 />
               </label>
+
               <label>
                 Tanggal mulai
                 <input
@@ -589,6 +790,7 @@ function App() {
                   onChange={(e) => update("startDate", e.target.value)}
                 />
               </label>
+
               <label>
                 Tanggal selesai
                 <input
@@ -599,6 +801,7 @@ function App() {
                   onChange={(e) => update("endDate", e.target.value)}
                 />
               </label>
+
               <label>
                 Penjemputan
                 <input
@@ -609,6 +812,7 @@ function App() {
                   onChange={(e) => update("pickup", e.target.value)}
                 />
               </label>
+
               <label>
                 Tujuan
                 <input
@@ -619,6 +823,7 @@ function App() {
                   onChange={(e) => update("destination", e.target.value)}
                 />
               </label>
+
               <label>
                 Nomor WhatsApp aktif
                 <input
@@ -630,6 +835,7 @@ function App() {
                   onChange={(e) => update("contactPhone", e.target.value)}
                 />
               </label>
+
               {form.serviceType === "travel" && (
                 <label>
                   Jumlah kursi
@@ -644,20 +850,24 @@ function App() {
                 </label>
               )}
             </div>
+
             <div className="payment-note">
               <b>
                 <MessageCircle size={17} /> Pembayaran & konfirmasi melalui
                 WhatsApp
               </b>
+
               <span>
                 Belum ada pembayaran otomatis. Owner akan menghubungi Anda untuk
                 mengonfirmasi ketersediaan, harga final, metode pembayaran, dan
                 bukti pembayaran bila diperlukan.
               </span>
+
               {estimate > 0 && (
                 <strong>Estimasi biaya: {money(estimate)}</strong>
               )}
             </div>
+
             <label>
               Catatan
               <textarea
@@ -668,15 +878,18 @@ function App() {
                 placeholder="Catatan tambahan (opsional)"
               />
             </label>
+
             <button className="primary full">
               Simpan pesanan & kirim ke WhatsApp <MessageCircle size={17} />
             </button>
+
             <small>
               Pesanan akan tersimpan di sistem dengan status menunggu konfirmasi
               owner.
             </small>
           </form>
         </section>
+
         <section className="section calendar-info">
           <div className="section-title">
             <span className="eyebrow">KALENDER ARMADA</span>
@@ -686,6 +899,7 @@ function App() {
               Data pribadi pelanggan tidak ditampilkan pada kalender publik.
             </p>
           </div>
+
           <div className="calendar-card">
             <CalendarDays size={34} />
             <div>
@@ -697,6 +911,7 @@ function App() {
             </div>
           </div>
         </section>
+
         <section className="section about" id="about">
           <span className="eyebrow">TENTANG KAMI</span>
           <h2>Jawil Jundil, teman perjalanan Anda.</h2>
@@ -706,6 +921,7 @@ function App() {
             dalam satu sistem.
           </p>
         </section>
+
         {user?.role === "customer" && (
           <section className="section account" id="customer-account">
             <div className="section-title">
@@ -715,10 +931,12 @@ function App() {
             <BookingList bookings={bookings} />
           </section>
         )}
+
         {user?.role === "owner" && (
           <section className="section dashboard" id="owner-dashboard">
             <span className="eyebrow">OWNER CONTROL CENTER</span>
             <h2>Dashboard Owner</h2>
+
             <div className="metrics">
               {[
                 ["Armada", overview.vehicles],
@@ -733,8 +951,10 @@ function App() {
                 </div>
               ))}
             </div>
+
             <div id="fleet-manager">
               <h3>{editingId ? "Edit data armada" : "Kelola armada"}</h3>
+
               <div className="fleet-help">
                 <button
                   type="button"
@@ -744,6 +964,7 @@ function App() {
                   <Info size={17} /> Apa yang harus diisi pada formulir ini?{" "}
                   <span>{fleetHelp ? "−" : "+"}</span>
                 </button>
+
                 {fleetHelp && (
                   <div className="help-content">
                     <p>
@@ -777,6 +998,7 @@ function App() {
                   </div>
                 )}
               </div>
+
               <form className="vehicle-form" onSubmit={saveVehicle}>
                 <label>
                   Nama kendaraan
@@ -786,10 +1008,14 @@ function App() {
                     placeholder="Contoh: Toyota Hiace Premio"
                     value={vehicleForm.name}
                     onChange={(e) =>
-                      setVehicleForm({ ...vehicleForm, name: e.target.value })
+                      setVehicleForm({
+                        ...vehicleForm,
+                        name: e.target.value,
+                      })
                     }
                   />
                 </label>
+
                 <label>
                   Kategori
                   <select
@@ -808,6 +1034,7 @@ function App() {
                     )}
                   </select>
                 </label>
+
                 <label>
                   Nomor polisi
                   <input
@@ -823,6 +1050,7 @@ function App() {
                     }
                   />
                 </label>
+
                 <label>
                   Kapasitas penumpang
                   <input
@@ -839,6 +1067,7 @@ function App() {
                     }
                   />
                 </label>
+
                 <label>
                   Harga sewa per hari (Rp)
                   <input
@@ -856,6 +1085,7 @@ function App() {
                   />
                   <small>Tarif satu kendaraan untuk satu hari.</small>
                 </label>
+
                 <label>
                   Harga travel per kursi (Rp)
                   <input
@@ -873,6 +1103,7 @@ function App() {
                   />
                   <small>Tarif satu penumpang untuk satu kursi.</small>
                 </label>
+
                 <label className="vehicle-description">
                   Deskripsi / fasilitas
                   <textarea
@@ -888,43 +1119,82 @@ function App() {
                     }
                   />
                 </label>
+
                 <div className="image-upload-field">
                   <b>Foto kendaraan (opsional)</b>
-                  {vehicleForm.imageUrl && (
-                    <img
-                      className="vehicle-image-preview"
-                      src={vehicleForm.imageUrl}
-                      alt="Preview kendaraan"
-                    />
+
+                  {(imagePreview || vehicleForm.imageUrl) && (
+                    <div style={{ margin: "12px 0" }}>
+                      <img
+                        className="vehicle-image-preview"
+                        src={imagePreview || vehicleForm.imageUrl}
+                        alt="Preview kendaraan"
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          maxWidth: "420px",
+                          height: "220px",
+                          objectFit: "contain",
+                          background: "#f2f4f2",
+                          border: "1px solid #dce3dc",
+                          borderRadius: "12px",
+                        }}
+                        onError={(e) => {
+                          e.currentTarget.style.display = "none";
+                          setError(
+                            "Gambar tidak dapat dimuat. Periksa apakah akses publik Cloudflare R2 sudah aktif.",
+                          );
+                        }}
+                      />
+
+                      <small>
+                        {imagePreview.startsWith("blob:")
+                          ? "Preview lokal — menunggu upload berhasil."
+                          : "Preview gambar armada."}
+                      </small>
+                    </div>
                   )}
+
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => uploadImage(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) uploadImage(file);
+                      e.target.value = "";
+                    }}
                     disabled={uploading}
                   />
+
                   <small>
                     {uploading
                       ? "Mengunggah foto ke Cloudflare R2..."
-                      : "Format JPG, PNG, WebP. Maksimal 8 MB. Perlu konfigurasi Cloudflare R2 di backend."}
+                      : "Format JPG, PNG, WebP. Maksimal 8 MB. Foto dikirim melalui backend ke Cloudflare R2."}
                   </small>
-                  {vehicleForm.imageUrl && (
+
+                  {(vehicleForm.imageUrl || imagePreview) && (
                     <button
                       type="button"
                       className="small-btn danger-btn"
-                      onClick={() =>
-                        setVehicleForm((f) => ({ ...f, imageUrl: "" }))
-                      }
+                      onClick={() => {
+                        setVehicleForm((f) => ({
+                          ...f,
+                          imageUrl: "",
+                        }));
+                        setImagePreview("");
+                      }}
                     >
                       Hapus foto dari data armada
                     </button>
                   )}
                 </div>
+
                 <div className="vehicle-form-actions">
                   <button className="primary" disabled={uploading}>
                     {editingId ? <Save size={16} /> : <Plus size={16} />}{" "}
                     {editingId ? "Simpan perubahan" : "Tambah armada"}
                   </button>
+
                   {editingId && (
                     <button
                       type="button"
@@ -932,6 +1202,7 @@ function App() {
                       onClick={() => {
                         setEditingId("");
                         setVehicleForm(emptyVehicle);
+                        setImagePreview("");
                       }}
                     >
                       <X size={16} /> Batal edit
@@ -939,7 +1210,9 @@ function App() {
                   )}
                 </div>
               </form>
+
               <h3>Daftar armada tersimpan</h3>
+
               <div className="fleet-admin-list">
                 {vehicles.map((v) => (
                   <article className="fleet-admin-item" key={v._id}>
@@ -950,6 +1223,7 @@ function App() {
                         <CarFront />
                       )}
                     </div>
+
                     <div className="fleet-admin-info">
                       <b>{v.name}</b>
                       <span>
@@ -967,6 +1241,7 @@ function App() {
                         {v.active === false ? "Nonaktif" : "Aktif"}
                       </span>
                     </div>
+
                     <div className="fleet-admin-actions">
                       <button
                         type="button"
@@ -975,6 +1250,7 @@ function App() {
                       >
                         <Edit3 size={14} /> Edit
                       </button>
+
                       <button
                         type="button"
                         className="small-btn danger-btn"
@@ -987,25 +1263,35 @@ function App() {
                 ))}
               </div>
             </div>
+
             <h3>Tambah akun sopir</h3>
+
             <form className="inline-form" onSubmit={addDriver}>
               <input
                 required
                 placeholder="Nama sopir"
                 value={driverForm.name}
                 onChange={(e) =>
-                  setDriverForm({ ...driverForm, name: e.target.value })
+                  setDriverForm({
+                    ...driverForm,
+                    name: e.target.value,
+                  })
                 }
               />
+
               <input
                 required
                 type="email"
                 placeholder="Email"
                 value={driverForm.email}
                 onChange={(e) =>
-                  setDriverForm({ ...driverForm, email: e.target.value })
+                  setDriverForm({
+                    ...driverForm,
+                    email: e.target.value,
+                  })
                 }
               />
+
               <input
                 required
                 type="password"
@@ -1013,21 +1299,31 @@ function App() {
                 placeholder="Password min. 8 karakter"
                 value={driverForm.password}
                 onChange={(e) =>
-                  setDriverForm({ ...driverForm, password: e.target.value })
+                  setDriverForm({
+                    ...driverForm,
+                    password: e.target.value,
+                  })
                 }
               />
+
               <input
                 placeholder="Nomor telepon"
                 value={driverForm.phone}
                 onChange={(e) =>
-                  setDriverForm({ ...driverForm, phone: e.target.value })
+                  setDriverForm({
+                    ...driverForm,
+                    phone: e.target.value,
+                  })
                 }
               />
+
               <button className="primary">
                 <Plus size={16} /> Buat akun sopir
               </button>
             </form>
+
             <h3>Daftar pemesanan pelanggan</h3>
+
             <OwnerBookings
               bookings={bookings}
               drivers={drivers}
@@ -1035,10 +1331,12 @@ function App() {
             />
           </section>
         )}
+
         {user?.role === "driver" && (
           <section className="section dashboard" id="driver-dashboard">
             <span className="eyebrow">DASHBOARD SOPIR</span>
             <h2>Jadwal tugas saya</h2>
+
             <DriverTrips
               bookings={bookings}
               onComplete={(id) =>
@@ -1054,19 +1352,20 @@ function App() {
           </section>
         )}
       </main>
+
       <footer>
-        <div className="brand inverse">
-          <span className="logo">
-            <BusFront />
-          </span>
-          <span>
-            <b>JAWIL JUNDIL</b>
-            <small>TRAVEL & RENTAL</small>
-          </span>
-        </div>
-        <p>Travel & rental kendaraan untuk perjalanan Anda.</p>
-        <small>© 2026 Jawil Jundil. All rights reserved.</small>
-      </footer>
+  <div className="brand inverse">
+    <img
+      className="brand-logo footer-logo"
+      src="/jawil-jundil-logo.png"
+      alt="JAWIL JUNDIL Tour & Travel"
+    />
+  </div>
+
+  <p>Travel & rental kendaraan untuk perjalanan Anda.</p>
+  <small>© 2026 Jawil Jundil. All rights reserved.</small>
+</footer>
+
       {modal && (
         <div className="modal-backdrop" onClick={() => setModal("")}>
           <form
@@ -1081,10 +1380,13 @@ function App() {
             >
               ×
             </button>
+
             <span className="eyebrow">JAWIL JUNDIL ACCOUNT</span>
+
             <h2>
               {modal === "register" ? "Buat akun pelanggan" : "Masuk akun"}
             </h2>
+
             {modal === "register" && (
               <label>
                 Nama lengkap
@@ -1092,11 +1394,15 @@ function App() {
                   required
                   value={authForm.name}
                   onChange={(e) =>
-                    setAuthForm({ ...authForm, name: e.target.value })
+                    setAuthForm({
+                      ...authForm,
+                      name: e.target.value,
+                    })
                   }
                 />
               </label>
             )}
+
             <label>
               Email
               <input
@@ -1104,21 +1410,29 @@ function App() {
                 type="email"
                 value={authForm.email}
                 onChange={(e) =>
-                  setAuthForm({ ...authForm, email: e.target.value })
+                  setAuthForm({
+                    ...authForm,
+                    email: e.target.value,
+                  })
                 }
               />
             </label>
+
             {modal === "register" && (
               <label>
                 Nomor telepon
                 <input
                   value={authForm.phone}
                   onChange={(e) =>
-                    setAuthForm({ ...authForm, phone: e.target.value })
+                    setAuthForm({
+                      ...authForm,
+                      phone: e.target.value,
+                    })
                   }
                 />
               </label>
             )}
+
             <label>
               Password
               <input
@@ -1127,13 +1441,18 @@ function App() {
                 type="password"
                 value={authForm.password}
                 onChange={(e) =>
-                  setAuthForm({ ...authForm, password: e.target.value })
+                  setAuthForm({
+                    ...authForm,
+                    password: e.target.value,
+                  })
                 }
               />
             </label>
+
             <button className="primary full">
               {modal === "register" ? "Daftar" : "Masuk"}
             </button>
+
             <p>
               {modal === "register" ? "Sudah punya akun?" : "Belum punya akun?"}{" "}
               <a
@@ -1148,6 +1467,7 @@ function App() {
           </form>
         </div>
       )}
+
       {(error || notice) && (
         <div
           className={`toast ${error ? "bad" : ""}`}
@@ -1162,6 +1482,7 @@ function App() {
     </>
   );
 }
+
 function BookingList({ bookings }) {
   return (
     <div className="table-wrap">
@@ -1176,6 +1497,7 @@ function BookingList({ bookings }) {
             <th>Info</th>
           </tr>
         </thead>
+
         <tbody>
           {bookings.map((b) => (
             <tr key={b._id}>
@@ -1198,10 +1520,12 @@ function BookingList({ bookings }) {
           ))}
         </tbody>
       </table>
+
       {!bookings.length && <p className="empty">Belum ada pemesanan.</p>}
     </div>
   );
 }
+
 function OwnerBookings({ bookings, drivers, onAction }) {
   return (
     <div className="table-wrap">
@@ -1216,6 +1540,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
             <th>Total</th>
           </tr>
         </thead>
+
         <tbody>
           {bookings.map((b) => (
             <tr key={b._id}>
@@ -1230,6 +1555,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                 <br />
                 <small>Kode: {b.code}</small>
               </td>
+
               <td>
                 {b.vehicle?.name}
                 <br />
@@ -1238,6 +1564,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                 <br />
                 <small>{b.passengerCount} penumpang</small>
               </td>
+
               <td>
                 <select
                   value={b.driver?._id || ""}
@@ -1253,6 +1580,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                   ))}
                 </select>
               </td>
+
               <td>
                 <select
                   value={b.status}
@@ -1271,6 +1599,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                   ))}
                 </select>
               </td>
+
               <td>
                 <select
                   value={b.paymentStatus === "paid" ? "paid" : "unpaid"}
@@ -1281,6 +1610,7 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                   <option value="unpaid">Belum dibayar</option>
                   <option value="paid">Sudah dibayar</option>
                 </select>
+
                 <input
                   aria-label="Nominal dibayar"
                   type="number"
@@ -1289,29 +1619,39 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                   placeholder="Nominal diterima (Rp)"
                   defaultValue={b.amountPaid || 0}
                   onBlur={(e) => {
-                    if (Number(e.target.value) !== Number(b.amountPaid || 0))
-                      onAction(b._id, { amountPaid: Number(e.target.value) });
+                    if (Number(e.target.value) !== Number(b.amountPaid || 0)) {
+                      onAction(b._id, {
+                        amountPaid: Number(e.target.value),
+                      });
+                    }
                   }}
                 />
+
                 <input
                   aria-label="Catatan pembayaran"
                   placeholder="Catatan / bukti transfer"
                   defaultValue={b.paymentNote || ""}
                   onBlur={(e) => {
-                    if (e.target.value !== (b.paymentNote || ""))
-                      onAction(b._id, { paymentNote: e.target.value });
+                    if (e.target.value !== (b.paymentNote || "")) {
+                      onAction(b._id, {
+                        paymentNote: e.target.value,
+                      });
+                    }
                   }}
                 />
               </td>
+
               <td>{money(b.totalPrice)}</td>
             </tr>
           ))}
         </tbody>
       </table>
+
       {!bookings.length && <p className="empty">Belum ada pesanan masuk.</p>}
     </div>
   );
 }
+
 function DriverTrips({ bookings, onComplete }) {
   return (
     <div className="table-wrap">
@@ -1326,6 +1666,7 @@ function DriverTrips({ bookings, onComplete }) {
             <th>Aksi</th>
           </tr>
         </thead>
+
         <tbody>
           {bookings.map((b) => (
             <tr key={b._id}>
@@ -1352,8 +1693,10 @@ function DriverTrips({ bookings, onComplete }) {
           ))}
         </tbody>
       </table>
+
       {!bookings.length && <p className="empty">Belum ada penugasan.</p>}
     </div>
   );
 }
+
 createRoot(document.getElementById("root")).render(<App />);

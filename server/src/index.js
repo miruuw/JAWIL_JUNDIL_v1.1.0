@@ -33,20 +33,28 @@ const app = express();
    1. CORS CONFIGURATION
 ===================================================== */
 
-const allowedOrigins = [
+const allowedOrigins = new Set([
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://192.168.101.12:5173',
+  'http://192.168.101.13:5173',
   'https://jawilnjondil.vercel.app',
-  'http://localhost:5173'
-];
+]);
 
 const isAllowedOrigin = (origin) => {
-  if (!origin) return true;
+  if (!origin) return true; // non-browser requests / health checks
 
-  if (allowedOrigins.includes(origin)) {
+  if (allowedOrigins.has(origin)) {
     return true;
   }
 
-  // Mengizinkan preview deployment Vercel proyek ini.
-  return /^https:\/\/jawilnjondil-[a-z0-9-]+-miruuws-projects\.vercel\.app$/.test(origin);
+  // Izinkan alamat LAN pada subnet pengembangan yang sama saat IP DHCP berubah.
+  if (/^http:\/\/192\.168\.101\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]):5173$/.test(origin)) {
+    return true;
+  }
+
+  // Izinkan preview deployment Vercel proyek Jawil Jundil.
+  return /^https:\/\/jawilnjondil-[a-z0-9-]+-miruuws-projects\.vercel\.app$/i.test(origin);
 };
 
 const corsOptions = {
@@ -437,7 +445,10 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     contactPhone = '',
     passengerCount,
     seats = 0,
-    customerNote = ''
+    customerNote = '',
+    paymentPlan = 'on_trip',
+    paymentTiming = 'departure',
+    dpAmount = 0
   } = req.body;
 
   const vehicle = await Vehicle.findOne({
@@ -501,11 +512,18 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
   }
 
   if (
-    serviceType === 'rental' &&
-    count > vehicle.capacity
+    !['dp', 'full', 'on_trip'].includes(paymentPlan)
   ) {
     return res.status(400).json({
-      message: 'Jumlah penumpang melebihi kapasitas armada.'
+      message: 'Pilihan pembayaran tidak valid.'
+    });
+  }
+
+  if (
+    !['departure', 'return'].includes(paymentTiming)
+  ) {
+    return res.status(400).json({
+      message: 'Waktu pembayaran tidak valid.'
     });
   }
 
@@ -541,14 +559,36 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     });
   }
 
+  let plannedDp = 0;
+
+  if (paymentPlan === 'dp') {
+    plannedDp = Number(dpAmount);
+
+    if (
+      !Number.isFinite(plannedDp) ||
+      plannedDp <= 0 ||
+      plannedDp > totalPrice
+    ) {
+      return res.status(400).json({
+        message: 'Nominal DP harus lebih dari 0 dan tidak boleh melebihi total harga.'
+      });
+    }
+  }
+
+  if (paymentPlan === 'full') {
+    plannedDp = totalPrice;
+  }
+
+  if (paymentPlan === 'on_trip') {
+    plannedDp = 0;
+  }
+
   const code = `JJ-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
   const booking = await Booking.create({
     code,
-
     customer: req.user._id,
     vehicle: vehicle._id,
-
     serviceType,
 
     startDate: dateOnly(startDate),
@@ -557,28 +597,26 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     pickup: String(pickup).trim(),
     destination: String(destination).trim(),
 
-    contactPhone: String(contactPhone)
-      .trim()
-      .slice(0, 24),
+    contactPhone: String(contactPhone).trim().slice(0, 24),
 
     passengerCount: count,
+    seats: serviceType === 'travel' ? seatCount : 0,
 
-    seats: serviceType === 'travel'
-      ? seatCount
-      : 0,
-
-    customerNote: String(customerNote)
-      .slice(0, 1000),
+    customerNote: String(customerNote).slice(0, 1000),
 
     totalPrice,
 
     paymentMethod: 'whatsapp',
-    paymentStatus: 'unpaid',
+    paymentPlan,
+    paymentTiming,
 
     dpPercent: 0,
-    dpAmount: 0,
+    dpAmount: plannedDp,
+
+    amountPaid: 0,
     remainingAmount: totalPrice,
 
+    paymentStatus: 'unpaid',
     status: 'pending'
   });
 
@@ -610,7 +648,65 @@ app.get('/api/bookings/mine', auth, allow('customer'), asyncRoute(async (req, re
 }));
 
 /* =====================================================
-   15. CLOUDFLARE R2 PRESIGNED UPLOAD
+   15. CLOUDFLARE R2 UPLOAD (SERVER PROXY)
+   Browser mengirim file ke API; API yang mengirim ke R2.
+   Cara ini menghindari CORS PUT langsung dari browser ke bucket.
+===================================================== */
+
+app.put(
+  '/api/owner/uploads/direct',
+  auth,
+  allow('owner'),
+  express.raw({ type: 'image/*', limit: '8mb' }),
+  asyncRoute(async (req, res) => {
+    if (!r2Ready || !r2) {
+      return res.status(503).json({
+        message: 'Cloudflare R2 belum dikonfigurasi pada environment backend.'
+      });
+    }
+
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const extensionByType = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp'
+    };
+    const extension = extensionByType[contentType];
+
+    if (!extension) {
+      return res.status(400).json({
+        message: 'Format gambar harus JPG, PNG, atau WebP.'
+      });
+    }
+
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ message: 'File gambar kosong atau tidak terbaca.' });
+    }
+
+    if (req.body.length > 8 * 1024 * 1024) {
+      return res.status(413).json({ message: 'Ukuran gambar maksimal 8 MB.' });
+    }
+
+    const key = `vehicles/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${extension}`;
+    const publicBase = String(process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
+
+    await r2.send(new PutObjectCommand({
+      Bucket: process.env.R2_BUCKET,
+      Key: key,
+      Body: req.body,
+      ContentType: contentType,
+      CacheControl: 'public, max-age=31536000, immutable'
+    }));
+
+    return res.status(201).json({
+      publicUrl: `${publicBase}/${key}`,
+      key
+    });
+  })
+);
+
+/* =====================================================
+   16. CLOUDFLARE R2 PRESIGNED UPLOAD (BACKWARD COMPATIBILITY)
 ===================================================== */
 
 app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (req, res) => {
@@ -622,7 +718,8 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
 
   const {
     fileName,
-    contentType
+    contentType,
+    fileSize
   } = req.body || {};
 
   const allowed = [
@@ -643,6 +740,15 @@ app.post('/api/owner/uploads/presign', auth, allow('owner'), asyncRoute(async (r
   ) {
     return res.status(400).json({
       message: 'Nama file tidak valid.'
+    });
+  }
+
+  const size = Number(fileSize);
+  const maxImageSize = 8 * 1024 * 1024;
+
+  if (!Number.isFinite(size) || size <= 0 || size > maxImageSize) {
+    return res.status(400).json({
+      message: 'Ukuran gambar harus lebih dari 0 dan maksimal 8 MB.'
     });
   }
 
@@ -719,7 +825,7 @@ app.get('/api/owner/overview', auth, allow('owner'), asyncRoute(async (req, res)
         $group: {
           _id: null,
           total: {
-            $sum: '$totalPrice'
+            $sum: '$amountPaid'
           }
         }
       }
@@ -788,7 +894,6 @@ app.put('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, 
 app.delete('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
   const used = await Booking.exists({
     vehicle: req.params.id,
-
     status: {
       $in: activeStatuses
     }
@@ -865,12 +970,10 @@ app.post('/api/owner/drivers', auth, allow('owner'), asyncRoute(async (req, res)
     name,
     email: normalizedEmail,
     phone,
-
     passwordHash: await bcrypt.hash(
       password,
       12
     ),
-
     role: 'driver'
   });
 
@@ -900,9 +1003,7 @@ app.get('/api/owner/bookings', auth, allow('owner'), asyncRoute(async (req, res)
 ===================================================== */
 
 app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const booking = await Booking.findById(
-    req.params.id
-  );
+  const booking = await Booking.findById(req.params.id);
 
   if (!booking) {
     return res.status(404).json({
@@ -929,22 +1030,25 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
 
   const validPaymentStatuses = [
     'unpaid',
+    'pending',
+    'dp_paid',
+    'partially_paid',
     'paid',
     'failed',
     'refunded'
   ];
 
   if (
-    status &&
+    status !== undefined &&
     !validStatuses.includes(status)
   ) {
     return res.status(400).json({
-      message: 'Status tidak valid.'
+      message: 'Status pesanan tidak valid.'
     });
   }
 
   if (
-    paymentStatus &&
+    paymentStatus !== undefined &&
     !validPaymentStatuses.includes(paymentStatus)
   ) {
     return res.status(400).json({
@@ -952,53 +1056,47 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
     });
   }
 
-  if (driverId) {
-    const driver = await User.findOne({
-      _id: driverId,
-      role: 'driver',
-      active: true
-    });
-
-    if (!driver) {
-      return res.status(400).json({
-        message: 'Sopir tidak ditemukan.'
+  if (driverId !== undefined) {
+    if (driverId === '') {
+      booking.driver = null;
+    } else {
+      const driver = await User.findOne({
+        _id: driverId,
+        role: 'driver',
+        active: true
       });
-    }
 
-    const clash = await conflictCheck({
-      driver: driver._id,
+      if (!driver) {
+        return res.status(400).json({
+          message: 'Sopir tidak ditemukan.'
+        });
+      }
 
-      startDate: booking.startDate
-        .toISOString()
-        .slice(0, 10),
+      const clash = await conflictCheck({
+        driver: driver._id,
 
-      endDate: booking.endDate
-        .toISOString()
-        .slice(0, 10),
+        startDate: booking.startDate.toISOString().slice(0, 10),
+        endDate: booking.endDate.toISOString().slice(0, 10),
 
-      excludeId: booking._id
-    });
-
-    if (clash) {
-      return res.status(409).json({
-        message: clash
+        excludeId: booking._id
       });
-    }
 
-    booking.driver = driver._id;
+      if (clash) {
+        return res.status(409).json({
+          message: clash
+        });
+      }
+
+      booking.driver = driver._id;
+    }
   }
 
   if (status === 'confirmed') {
     const clash = await conflictCheck({
       vehicle: booking.vehicle,
 
-      startDate: booking.startDate
-        .toISOString()
-        .slice(0, 10),
-
-      endDate: booking.endDate
-        .toISOString()
-        .slice(0, 10),
+      startDate: booking.startDate.toISOString().slice(0, 10),
+      endDate: booking.endDate.toISOString().slice(0, 10),
 
       excludeId: booking._id
     });
@@ -1010,17 +1108,8 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
     }
   }
 
-  if (status) {
+  if (status !== undefined) {
     booking.status = status;
-  }
-
-  // Simpan status pembayaran, termasuk paid.
-  if (paymentStatus) {
-    booking.paymentStatus = paymentStatus;
-
-    if (paymentStatus === 'paid') {
-      booking.paidAt = new Date();
-    }
   }
 
   if (amountPaid !== undefined) {
@@ -1028,7 +1117,8 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
 
     if (
       !Number.isFinite(paid) ||
-      paid < 0
+      paid < 0 ||
+      paid > Number(booking.totalPrice)
     ) {
       return res.status(400).json({
         message: 'Jumlah pembayaran tidak valid.'
@@ -1036,23 +1126,60 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
     }
 
     booking.amountPaid = paid;
+
+    booking.remainingAmount = Math.max(
+      0,
+      Number(booking.totalPrice) - paid
+    );
+
+    if (paid === 0) {
+      booking.paymentStatus = 'unpaid';
+      booking.paidAt = null;
+    } else if (paid >= Number(booking.totalPrice)) {
+      booking.paymentStatus = 'paid';
+      booking.paidAt = new Date();
+    } else {
+      booking.paymentStatus = 'partially_paid';
+      booking.paidAt = null;
+    }
+  } else if (paymentStatus !== undefined) {
+    booking.paymentStatus = paymentStatus;
+
+    if (paymentStatus === 'paid') {
+      booking.amountPaid = booking.totalPrice;
+      booking.remainingAmount = 0;
+      booking.paidAt = new Date();
+    }
   }
 
   if (paymentNote !== undefined) {
-    booking.paymentNote = paymentNote;
+    booking.paymentNote = String(paymentNote).slice(0, 1000);
   }
 
   if (ownerNote !== undefined) {
-    booking.ownerNote = ownerNote;
+    booking.ownerNote = String(ownerNote).slice(0, 1000);
   }
 
   await booking.save();
 
-  await booking.populate(
-    'customer vehicle driver'
-  );
+  await booking.populate([
+    {
+      path: 'customer',
+      select: 'name email phone'
+    },
+    {
+      path: 'vehicle',
+      select: 'name category plateNumber'
+    },
+    {
+      path: 'driver',
+      select: 'name'
+    }
+  ]);
 
-  res.json(booking);
+  res.json({
+    booking
+  });
 }));
 
 /* =====================================================
@@ -1127,6 +1254,12 @@ app.use((err, req, res, next) => {
   if (err.name === 'CastError') {
     return res.status(400).json({
       message: 'ID atau format data tidak valid.'
+    });
+  }
+
+  if (err.status === 413 || err.statusCode === 413) {
+    return res.status(413).json({
+      message: 'Ukuran gambar terlalu besar. Maksimal 8 MB.'
     });
   }
 

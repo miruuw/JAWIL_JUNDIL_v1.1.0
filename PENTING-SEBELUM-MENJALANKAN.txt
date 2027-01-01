@@ -1,0 +1,13 @@
+PENTING — ENVIRONMENT VARIABLES
+
+File .env sengaja tidak disertakan di paket hasil karena berisi kredensial rahasia (MongoDB, JWT, akun owner, dan Cloudflare R2).
+
+Sebelum menjalankan proyek, salin file server/.env dan client/.env dari salinan proyek lama milik Anda ke folder yang sama pada proyek hasil ini. Jangan mengunggah file .env ke GitHub atau membagikannya.
+
+Pastikan server/.env memiliki MONGO_URI, JWT_SECRET, OWNER_NAME, OWNER_EMAIL, OWNER_PASSWORD, R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET, dan R2_PUBLIC_URL yang valid.
+
+Untuk lokal: client/.env menggunakan VITE_API_URL=http://localhost:5000/api. Jika frontend dibuka dari perangkat lain di jaringan LAN, gunakan IP komputer server sebagai URL API, misalnya http://192.168.101.13:5000/api.
+
+Untuk Vercel: set VITE_API_URL=https://jawil-jundil-api.onrender.com/api pada Project Settings → Environment Variables, lalu redeploy.
+
+Untuk Render: salin environment variables backend dari server/.env lama ke Render Environment, jangan menyalin file .env ke GitHub.

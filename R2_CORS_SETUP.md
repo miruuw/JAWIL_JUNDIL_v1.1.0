@@ -1,33 +1,20 @@
-# Konfigurasi CORS Cloudflare R2 untuk upload foto armada
+# Cloudflare R2 — konfigurasi foto armada
 
-Backend membuat presigned PUT URL, lalu browser mengunggah file langsung ke bucket R2. Karena upload PUT berasal dari browser, bucket R2 harus mengizinkan origin frontend.
+Upload foto armada sekarang dilakukan melalui backend Express (`PUT /api/owner/uploads/direct`). Browser tidak lagi mengirim PUT langsung ke bucket R2, sehingga kegagalan preflight CORS bucket tidak lagi menghalangi proses upload. Backend menyimpan file ke bucket menggunakan kredensial R2 yang hanya berada di environment backend.
 
-Di Cloudflare Dashboard:
-1. Buka **R2 Object Storage**.
-2. Pilih bucket `jawil-jondil`.
-3. Buka **Settings** → **CORS Policy**.
-4. Pilih **Add CORS policy** dan masukkan aturan berikut.
-5. Simpan perubahan.
+## Yang wajib aktif di Cloudflare
 
-```json
-[
-  {
-    "AllowedOrigins": [
-      "https://jawilnjondil.vercel.app",
-      "https://jawilnjondil-kh7mxgdp1-miruuws-projects.vercel.app",
-      "http://localhost:5173"
-    ],
-    "AllowedMethods": ["GET", "PUT", "HEAD"],
-    "AllowedHeaders": ["Content-Type", "Authorization", "*"],
-    "ExposeHeaders": ["ETag"],
-    "MaxAgeSeconds": 3600
-  }
-]
-```
+1. Buka Cloudflare Dashboard → **R2 Object Storage** → bucket `jawil-jondil`.
+2. Buka **Settings** → **Public access**.
+3. Aktifkan **Public Development URL** (atau gunakan custom domain publik yang sudah dikonfigurasi).
+4. Pastikan nilai `R2_PUBLIC_URL` pada backend lokal dan Render sama dengan base URL publik yang ditampilkan Cloudflare, tanpa slash di akhir.
 
-Catatan:
-- Origin preview di atas adalah domain deployment yang muncul pada error saat perbaikan dibuat. URL preview Vercel dapat berubah pada deployment berikutnya. Untuk pengujian paling stabil, buka domain utama `https://jawilnjondil.vercel.app`.
-- Jika menggunakan URL preview lain, tambahkan URL preview tersebut secara persis ke `AllowedOrigins`.
-- Jangan memasukkan garis miring di akhir origin.
-- `R2_PUBLIC_URL` harus berupa domain publik bucket yang aktif, tanpa nama folder/key di belakangnya.
-- CORS bucket diperlukan untuk akses browser ke R2. CORS backend API diatur terpisah pada `server/src/index.js`.
+CORS bucket tidak diperlukan untuk upload langsung browser karena proses upload sekarang melewati API. Untuk menampilkan gambar dengan elemen `<img>`, URL bucket harus dapat diakses secara publik.
+
+## CORS backend API
+
+CORS API diatur pada `server/src/index.js` untuk localhost, IP LAN `192.168.101.x:5173`, domain utama Vercel, dan preview Vercel proyek ini. Jika memakai domain frontend baru, tambahkan origin tersebut di `allowedOrigins` dan deploy ulang backend.
+
+## Batas upload
+
+Format yang diterima: JPG/JPEG, PNG, WebP. Ukuran maksimal 8 MB.
