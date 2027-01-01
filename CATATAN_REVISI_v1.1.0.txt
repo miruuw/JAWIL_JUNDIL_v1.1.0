@@ -1,0 +1,18 @@
+JAWIL JUNDIL v1.1.0 - PEMISAHAN LAYANAN RENTAL DAN TRAVEL
+
+Perubahan:
+1. Admin dapat mengaktifkan layanan Sewa Armada dan/atau Travel pada setiap kendaraan.
+2. Sewa Armada memiliki dua harga terpisah per hari: dengan sopir dan tanpa sopir.
+3. Form booking pelanggan menampilkan pilihan sopir untuk layanan sewa.
+4. Backend menghitung biaya sewa berdasarkan harga harian x jumlah hari; tidak membutuhkan tarif per kilometer atau koordinat rute.
+5. Layanan Travel tetap menggunakan estimasi jarak rute, tarif per kilometer, dan tarif minimum.
+6. Booking menyimpan pilihan sopir dan snapshot harga sewa harian.
+7. Field hargaPerDay lama tetap dipertahankan sebagai fallback kompatibilitas untuk data armada yang sudah ada.
+
+PENTING:
+- Setelah mengganti source, jalankan npm install (jika diperlukan) lalu npm run build di folder client.
+- Jalankan npm install (jika diperlukan) lalu npm start/dev sesuai konfigurasi di folder server.
+- Untuk armada lama, edit harga "Tanpa sopir" di admin karena field baru default 0.
+- Periksa setiap armada: centang layanan yang memang disediakan dan isi harga sesuai layanan.
+- File server/src/models.js dan server/src/index.js lolos pemeriksaan sintaks Node.js.
+- Build Vite belum dapat dijalankan pada lingkungan penyusunan ini karena dependensi client tidak terpasang.

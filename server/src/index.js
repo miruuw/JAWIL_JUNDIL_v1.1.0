@@ -362,6 +362,215 @@ app.get('/api/auth/me', auth, (req, res) => {
 });
 
 /* =====================================================
+   GEOAPIFY ADDRESS AUTOCOMPLETE
+===================================================== */
+
+app.post('/api/places/autocomplete', asyncRoute(async (req, res) => {
+  const input = String(req.body?.input || '').trim();
+  if (input.length < 3) return res.json({ suggestions: [] });
+  if (!process.env.GEOAPIFY_API_KEY) {
+    return res.status(503).json({ message: 'Geoapify belum dikonfigurasi di environment backend. Tambahkan GEOAPIFY_API_KEY.' });
+  }
+
+  const params = new URLSearchParams({
+    text: input,
+    format: 'json',
+    filter: 'countrycode:id',
+    lang: 'id',
+    limit: '6',
+    apiKey: process.env.GEOAPIFY_API_KEY,
+  });
+
+  let response;
+  try {
+    response = await fetch(`https://api.geoapify.com/v1/geocode/autocomplete?${params}`, {
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (error) {
+    return res.status(502).json({
+      message: error.name === 'TimeoutError'
+        ? 'Pencarian lokasi terlalu lama. Coba lagi.'
+        : 'Backend tidak dapat menghubungi layanan pencarian lokasi.',
+    });
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data.message || data.error || '';
+    return res.status(response.status === 429 ? 429 : 502).json({
+      message: response.status === 401 || response.status === 403
+        ? 'Geoapify menolak API key. Periksa GEOAPIFY_API_KEY pada Environment Render.'
+        : response.status === 429
+          ? 'Kuota pencarian lokasi sedang mencapai batas. Coba beberapa saat lagi.'
+          : message || 'Rekomendasi lokasi tidak dapat dimuat. Coba kata kunci yang lebih lengkap.',
+    });
+  }
+
+  const suggestions = (data.results || []).map((place) => ({
+    placeId: place.place_id || `${place.lat},${place.lon}`,
+    description: place.formatted || place.address_line1 || '',
+    lat: Number(place.lat),
+    lon: Number(place.lon),
+  })).filter((item) => item.description && Number.isFinite(item.lat) && Number.isFinite(item.lon));
+
+  res.json({ suggestions });
+}));
+
+
+/* =====================================================
+   OPENROUTESERVICE ROAD DISTANCE QUOTE
+===================================================== */
+
+app.post('/api/routes/quote', asyncRoute(async (req, res) => {
+  const {
+    pickup,
+    destination,
+    pickupCoordinates,
+    destinationCoordinates,
+    vehicleId
+  } = req.body || {};
+
+  const validCoordinate = (point) =>
+    point &&
+    Number.isFinite(Number(point.lat)) &&
+    Number.isFinite(Number(point.lon)) &&
+    Math.abs(Number(point.lat)) <= 90 &&
+    Math.abs(Number(point.lon)) <= 180;
+
+  if (
+    !String(pickup || '').trim() ||
+    !String(destination || '').trim() ||
+    !vehicleId ||
+    !validCoordinate(pickupCoordinates) ||
+    !validCoordinate(destinationCoordinates)
+  ) {
+    return res.status(400).json({
+      message: 'Pilih lokasi penjemputan dan tujuan dari rekomendasi.'
+    });
+  }
+
+  const apiKey = process.env.OPENROUTESERVICE_API_KEY;
+
+  if (!apiKey) {
+    console.error('[ORS DEBUG] API KEY TIDAK DITEMUKAN');
+
+    return res.status(503).json({
+      message: 'OPENROUTESERVICE_API_KEY belum tersedia di server.'
+    });
+  }
+
+  const vehicle = await Vehicle.findOne({
+    _id: vehicleId,
+    active: true
+  });
+
+  if (!vehicle) {
+    return res.status(404).json({
+      message: 'Armada tidak ditemukan.'
+    });
+  }
+
+  const coordinates = [
+    [
+      Number(pickupCoordinates.lon),
+      Number(pickupCoordinates.lat)
+    ],
+    [
+      Number(destinationCoordinates.lon),
+      Number(destinationCoordinates.lat)
+    ]
+  ];
+
+  console.log('[ORS DEBUG] REQUEST:', {
+    pickup,
+    destination,
+    coordinates,
+    vehicleId
+  });
+
+  let response;
+
+  try {
+    response = await fetch(
+      'https://api.heigit.org/openrouteservice/v2/directions/driving-car',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          coordinates,
+          instructions: false,
+          units: 'm'
+        }),
+        signal: AbortSignal.timeout(20000)
+      }
+    );
+  } catch (error) {
+    console.error('[ORS DEBUG] CONNECTION ERROR:', error.message);
+
+    return res.status(502).json({
+      message: 'Backend gagal menghubungi openrouteservice.'
+    });
+  }
+
+  const data = await response.json().catch(() => ({}));
+
+  // DEBUG: melihat respons asli dari openrouteservice
+  console.error('[ORS DEBUG] PROVIDER RESPONSE:', {
+    status: response.status,
+    data
+  });
+
+  const route = data.routes?.[0];
+
+  if (!response.ok || !route?.summary) {
+    const providerMessage =
+      data.error?.message ||
+      data.message ||
+      'Tidak ada rute yang dapat ditemukan.';
+
+    return res.status(422).json({
+      message: providerMessage
+    });
+  }
+
+  const distanceKm =
+    Math.round(
+      (Number(route.summary.distance || 0) / 1000) * 10
+    ) / 10;
+
+  const rate = Number(vehicle.distanceRatePerKm || 0);
+  const minimum = Number(vehicle.minimumTripFare || 0);
+
+  if (distanceKm <= 0 || rate <= 0) {
+    return res.status(422).json({
+      message: 'Tarif per kilometer armada belum diatur owner.'
+    });
+  }
+
+  const oneWay = Math.max(
+    minimum,
+    Math.ceil(distanceKm * rate)
+  );
+
+  const durationSeconds = Number(route.summary.duration || 0);
+  const hours = Math.floor(durationSeconds / 3600);
+  const minutes = Math.round((durationSeconds % 3600) / 60);
+
+  return res.json({
+    distanceKm,
+    ratePerKm: rate,
+    minimumTripFare: minimum,
+    oneWayEstimate: oneWay,
+    roundTripEstimate: oneWay * 2,
+    durationText: `${hours ? `${hours} jam ` : ''}${minutes} menit`
+  });
+}));
+
+/* =====================================================
    11. PUBLIC VEHICLE LIST
 ===================================================== */
 
@@ -438,17 +647,25 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
   const {
     vehicleId,
     serviceType,
+    rentalDriverOption = '',
     startDate,
     endDate,
     pickup,
     destination,
+    pickupCoordinates = {},
+    destinationCoordinates = {},
     contactPhone = '',
     passengerCount,
     seats = 0,
     customerNote = '',
     paymentPlan = 'on_trip',
     paymentTiming = 'departure',
-    dpAmount = 0
+    dpAmount = 0,
+    routeDistanceKm = 0,
+    distanceRatePerKm = 0,
+    tripDirection = 'pending',
+    quotedOneWay = 0,
+    quotedRoundTrip = 0
   } = req.body;
 
   const vehicle = await Vehicle.findOne({
@@ -546,18 +763,50 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     ) / 86400000
   ) + 1;
 
-  const totalPrice = serviceType === 'rental'
-    ? Number(vehicle.pricePerDay || 0) * days
-    : Number(vehicle.pricePerSeat || 0) * seatCount;
+  let distance = 0;
+  let rate = 0;
+  let oneWayPrice = 0;
+  let roundTripPrice = 0;
+  let rentalRate = 0;
 
-  if (
-    !Number.isFinite(totalPrice) ||
-    totalPrice <= 0
-  ) {
-    return res.status(400).json({
-      message: 'Harga untuk jenis layanan ini belum diatur owner.'
-    });
+  if (serviceType === 'rental') {
+    if (!vehicle.rentalEnabled) {
+      return res.status(400).json({ message: 'Armada ini tidak tersedia untuk layanan sewa.' });
+    }
+    if (!['with_driver', 'without_driver'].includes(rentalDriverOption)) {
+      return res.status(400).json({ message: 'Pilih sewa dengan sopir atau tanpa sopir.' });
+    }
+    rentalRate = rentalDriverOption === 'with_driver'
+      ? Number(vehicle.rentalWithDriverPricePerDay || vehicle.pricePerDay || 0)
+      : Number(vehicle.rentalWithoutDriverPricePerDay || 0);
+    if (!Number.isFinite(rentalRate) || rentalRate <= 0) {
+      return res.status(400).json({ message: 'Harga sewa untuk pilihan tersebut belum diatur oleh owner.' });
+    }
+    oneWayPrice = rentalRate * days;
+    roundTripPrice = oneWayPrice;
+  } else {
+    if (!vehicle.travelEnabled) {
+      return res.status(400).json({ message: 'Armada ini tidak tersedia untuk layanan travel.' });
+    }
+    const validCoordinate = (point) => point &&
+      Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lon)) &&
+      Math.abs(Number(point.lat)) <= 90 && Math.abs(Number(point.lon)) <= 180;
+    if (!validCoordinate(pickupCoordinates) || !validCoordinate(destinationCoordinates)) {
+      return res.status(400).json({ message: 'Pilih ulang lokasi penjemputan dan tujuan dari rekomendasi agar koordinatnya valid.' });
+    }
+    distance = Number(routeDistanceKm);
+    rate = Number(vehicle.distanceRatePerKm || 0);
+    const minimum = Number(vehicle.minimumTripFare || 0);
+    oneWayPrice = Math.max(minimum, Math.ceil(distance * rate));
+    roundTripPrice = oneWayPrice * 2;
+    if (!Number.isFinite(distance) || distance <= 0 || rate <= 0 || Number(distanceRatePerKm) !== rate) {
+      return res.status(400).json({ message: 'Estimasi rute belum valid. Hitung ulang jarak dan harga sebelum mengirim booking.' });
+    }
+    if (Math.abs(Number(quotedOneWay) - oneWayPrice) > 1 || Math.abs(Number(quotedRoundTrip) - roundTripPrice) > 1) {
+      return res.status(400).json({ message: 'Estimasi harga berubah. Silakan hitung ulang rute.' });
+    }
   }
+  const totalPrice = oneWayPrice;
 
   let plannedDp = 0;
 
@@ -590,12 +839,24 @@ app.post('/api/bookings', auth, allow('customer'), asyncRoute(async (req, res) =
     customer: req.user._id,
     vehicle: vehicle._id,
     serviceType,
+    rentalDriverOption: serviceType === 'rental' ? rentalDriverOption : '',
+    rentalPricePerDaySnapshot: serviceType === 'rental' ? rentalRate : 0,
 
     startDate: dateOnly(startDate),
     endDate: dateOnly(endDate),
 
     pickup: String(pickup).trim(),
     destination: String(destination).trim(),
+    pickupLat: Number(pickupCoordinates.lat) || 0,
+    pickupLon: Number(pickupCoordinates.lon) || 0,
+    destinationLat: Number(destinationCoordinates.lat) || 0,
+    destinationLon: Number(destinationCoordinates.lon) || 0,
+    routeDistanceKm: distance,
+    distanceRatePerKm: rate,
+    tripDirection: 'pending',
+    oneWayEstimate: oneWayPrice,
+    roundTripEstimate: roundTripPrice,
+    finalPriceConfirmed: false,
 
     contactPhone: String(contactPhone).trim().slice(0, 24),
 
@@ -1017,7 +1278,9 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
     paymentStatus,
     amountPaid,
     paymentNote,
-    ownerNote
+    ownerNote,
+    tripDirection,
+    finalPrice
   } = req.body;
 
   const validStatuses = [
@@ -1106,6 +1369,29 @@ app.patch('/api/owner/bookings/:id', auth, allow('owner'), asyncRoute(async (req
         message: clash
       });
     }
+  }
+
+  if (tripDirection !== undefined) {
+    if (!['one_way', 'round_trip'].includes(tripDirection)) return res.status(400).json({ message: 'Jenis perjalanan tidak valid.' });
+    booking.tripDirection = tripDirection;
+    if (finalPrice === undefined) booking.totalPrice = tripDirection === 'round_trip' ? booking.roundTripEstimate : booking.oneWayEstimate;
+    booking.finalPriceConfirmed = true;
+  }
+  if (finalPrice !== undefined) {
+    const price = Number(finalPrice);
+    if (!Number.isFinite(price) || price < 0) return res.status(400).json({ message: 'Harga final tidak valid.' });
+    booking.totalPrice = price;
+    booking.finalPriceConfirmed = true;
+  }
+
+  if (tripDirection !== undefined || finalPrice !== undefined) {
+    if (Number(booking.amountPaid || 0) > Number(booking.totalPrice || 0)) {
+      return res.status(400).json({ message: 'Harga final tidak boleh lebih kecil dari pembayaran yang sudah diterima.' });
+    }
+    booking.remainingAmount = Math.max(0, Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0));
+    if (booking.remainingAmount === 0 && Number(booking.amountPaid || 0) > 0) booking.paymentStatus = 'paid';
+    else if (Number(booking.amountPaid || 0) > 0) booking.paymentStatus = 'partially_paid';
+    else booking.paymentStatus = 'unpaid';
   }
 
   if (status !== undefined) {

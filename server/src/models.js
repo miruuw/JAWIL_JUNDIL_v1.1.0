@@ -17,8 +17,15 @@ const vehicleSchema = new mongoose.Schema({
   capacity: { type: Number, required: true, min: 1 },
   description: { type: String, default: '' },
   imageUrl: { type: String, default: '' },
+  rentalEnabled: { type: Boolean, default: true },
+  travelEnabled: { type: Boolean, default: true },
+  rentalWithDriverPricePerDay: { type: Number, default: 0, min: 0 },
+  rentalWithoutDriverPricePerDay: { type: Number, default: 0, min: 0 },
+  // Legacy field retained so existing vehicle records remain readable.
   pricePerDay: { type: Number, default: 0, min: 0 },
   pricePerSeat: { type: Number, default: 0, min: 0 },
+  distanceRatePerKm: { type: Number, default: 0, min: 0 },
+  minimumTripFare: { type: Number, default: 0, min: 0 },
   active: { type: Boolean, default: true }
 }, { timestamps: true });
 
@@ -48,11 +55,24 @@ const bookingSchema = new mongoose.Schema({
     enum: ['rental', 'travel'],
     required: true
   },
+  rentalDriverOption: { type: String, enum: ['with_driver', 'without_driver', ''], default: '' },
+  rentalPricePerDaySnapshot: { type: Number, default: 0, min: 0 },
 
   startDate: { type: Date, required: true },
   endDate: { type: Date, required: true },
   pickup: { type: String, required: true },
   destination: { type: String, required: true },
+  pickupLat: { type: Number, default: 0 },
+  pickupLon: { type: Number, default: 0 },
+  destinationLat: { type: Number, default: 0 },
+  destinationLon: { type: Number, default: 0 },
+  routeDistanceKm: { type: Number, default: 0, min: 0 },
+  routeDurationText: { type: String, default: '' },
+  distanceRatePerKm: { type: Number, default: 0, min: 0 },
+  tripDirection: { type: String, enum: ['one_way', 'round_trip', 'pending'], default: 'pending' },
+  oneWayEstimate: { type: Number, default: 0, min: 0 },
+  roundTripEstimate: { type: Number, default: 0, min: 0 },
+  finalPriceConfirmed: { type: Boolean, default: false },
   contactPhone: { type: String, default: '' },
   passengerCount: { type: Number, required: true, min: 1 },
   seats: { type: Number, default: 0 },

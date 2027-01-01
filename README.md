@@ -10,6 +10,7 @@ Pembaruan dari v1.0.1:
 - Node.js 20 LTS atau lebih baru
 - MongoDB Atlas / MongoDB
 - Cloudflare R2 (opsional, khusus foto armada)
+- Geoapify dan openrouteservice (untuk autocomplete lokasi dan rute jalan)
 - Nomor WhatsApp owner
 
 ## 1. Backend
@@ -60,7 +61,10 @@ Jika R2 belum dikonfigurasi, fitur lain tetap berjalan; unggah foto akan memberi
 
 Catatan: tautan WhatsApp tidak mengirim pesan secara otomatis. Pesan baru terkirim setelah pelanggan menekan tombol Kirim. Jika pelanggan menutup WhatsApp tanpa mengirim, data pesanan tetap tersimpan di dashboard owner.
 
-## 5. Deploy
+## 5. Konfigurasi pencarian lokasi dan rute
+Ikuti `MAPS_SETUP.md`. Tambahkan `GEOAPIFY_API_KEY` dan `OPENROUTESERVICE_API_KEY` pada `server/.env` lokal serta Environment Render. Keduanya tidak perlu dipasang di Vercel.
+
+## 6. Deploy
 - Frontend: Vercel, Root Directory `client`, Build `npm run build`, Output `dist`. Set `VITE_API_URL` dan `VITE_OWNER_WHATSAPP` pada environment Vercel.
 - Backend: Render/Railway, Root Directory `server`, Start Command `npm start`. Set seluruh environment backend.
 - MongoDB Atlas: atur network access secukupnya untuk backend hosting.

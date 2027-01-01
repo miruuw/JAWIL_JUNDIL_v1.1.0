@@ -11,3 +11,15 @@ Untuk lokal: client/.env menggunakan VITE_API_URL=http://localhost:5000/api. Jik
 Untuk Vercel: set VITE_API_URL=https://jawil-jundil-api.onrender.com/api pada Project Settings → Environment Variables, lalu redeploy.
 
 Untuk Render: salin environment variables backend dari server/.env lama ke Render Environment, jangan menyalin file .env ke GitHub.
+
+
+FITUR ESTIMASI TARIF BERDASARKAN JARAK
+1. Buat API key Geoapify dan openrouteservice sesuai panduan MAPS_SETUP.md.
+2. Simpan kedua API key hanya di server/.env dan Render Environment. Jangan masukkan key ke client/.env atau kode frontend.
+3. Fitur Penjemputan dan Tujuan sekarang menampilkan rekomendasi lokasi Geoapify saat pelanggan mengetik minimal 3 karakter.
+4. Tambahkan GEOAPIFY_API_KEY=API_KEY_ANDA dan OPENROUTESERVICE_API_KEY=API_KEY_ANDA pada server/.env lokal dan Environment Variables Render.
+5. Isi Tarif perjalanan per kilometer pada setiap armada melalui Dashboard Owner.
+6. Isi tarif minimum jika diperlukan.
+7. Tanpa API key, rekomendasi lokasi dan estimasi jarak tidak akan berfungsi.
+8. Pelanggan melihat estimasi satu arah dan pergi-pulang. Owner memilih jenis perjalanan dan dapat mengubah harga final.
+

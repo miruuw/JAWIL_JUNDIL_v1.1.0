@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BusFront,
   CarFront,
   CalendarDays,
+  MapPin,
   Menu,
   LogIn,
   LogOut,
@@ -45,19 +46,28 @@ const emptyVehicle = {
   category: "Mobil",
   plateNumber: "",
   capacity: 5,
+  rentalEnabled: true,
+  travelEnabled: true,
+  rentalWithDriverPricePerDay: "",
+  rentalWithoutDriverPricePerDay: "",
   pricePerDay: "",
   pricePerSeat: "",
+  distanceRatePerKm: "",
+  minimumTripFare: "",
   description: "",
   imageUrl: "",
 };
 
 const emptyBooking = {
   serviceType: "rental",
+  rentalDriverOption: "with_driver",
   vehicleId: "",
   startDate: "",
   endDate: "",
   pickup: "",
   destination: "",
+  pickupCoordinates: null,
+  destinationCoordinates: null,
   contactPhone: "",
   passengerCount: 1,
   seats: 1,
@@ -116,6 +126,116 @@ function whatsappLink(phone, message) {
     : "";
 }
 
+
+function LocationAutocomplete({ label, value, onChange, onSelect, placeholder }) {
+  const [suggestions, setSuggestions] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const [hasSearched, setHasSearched] = useState(false);
+  // Mencegah pencarian ulang setelah pengguna memilih salah satu rekomendasi.
+  const selectedValueRef = useRef("");
+
+  useEffect(() => {
+    const query = String(value || "").trim();
+    let cancelled = false;
+    if (query && query === selectedValueRef.current) {
+      setSuggestions([]);
+      setOpen(false);
+      setLookupError("");
+      setHasSearched(false);
+      setLoading(false);
+      return undefined;
+    }
+    if (query.length < 3) {
+      setSuggestions([]);
+      setOpen(false);
+      setLookupError("");
+      setHasSearched(false);
+      return undefined;
+    }
+
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      setLookupError("");
+      setHasSearched(false);
+      try {
+        const result = await request("/places/autocomplete", {
+          method: "POST",
+          body: JSON.stringify({ input: query }),
+        });
+        if (cancelled) return;
+        const items = Array.isArray(result.suggestions) ? result.suggestions : [];
+        setSuggestions(items);
+        setOpen(true);
+        setHasSearched(true);
+        if (!items.length) setLookupError("Lokasi tidak ditemukan. Coba tambahkan nama kecamatan atau kabupaten.");
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Places autocomplete:", error);
+        setSuggestions([]);
+        setOpen(true);
+        setHasSearched(true); // Pastikan pesan error tampil di bawah kolom.
+        setLookupError(error.message || "Rekomendasi lokasi gagal dimuat.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [value]);
+
+  return (
+    <label className="location-autocomplete">
+      {label}
+      <input
+        required
+        maxLength="180"
+        autoComplete="off"
+        placeholder={placeholder}
+        value={value}
+        onFocus={() => { if (suggestions.length || lookupError) setOpen(true); }}
+        onChange={(event) => {
+          selectedValueRef.current = "";
+          onChange(event.target.value);
+          setOpen(true);
+        }}
+      />
+      {loading && <small className="location-hint">Mencari rekomendasi lokasi...</small>}
+      {open && !loading && hasSearched && suggestions.length === 0 && lookupError && (
+        <small className="location-error">{lookupError}</small>
+      )}
+      {open && suggestions.length > 0 && (
+        <div className="location-suggestions">
+          {suggestions.map((item) => (
+            <button
+              type="button"
+              className="location-suggestion"
+              key={item.placeId}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                selectedValueRef.current = item.description;
+                onChange(item.description);
+                onSelect?.(item);
+                setSuggestions([]);
+                setOpen(false);
+                setLookupError("");
+                setHasSearched(false);
+              }}
+            >
+              <MapPin size={16} />
+              <span>{item.description}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </label>
+  );
+}
+
 function App() {
   const [token, setToken] = useState(
     () => localStorage.getItem("jj_token") || "",
@@ -158,6 +278,9 @@ function App() {
     [uploading, setUploading] = useState(false);
 
   const [imagePreview, setImagePreview] = useState("");
+  const [routeQuote, setRouteQuote] = useState(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeError, setRouteError] = useState("");
   const [fleetHelp, setFleetHelp] = useState(true);
 
   // Bersihkan URL preview lokal agar memori browser tidak terus bertambah.
@@ -263,6 +386,9 @@ function App() {
   async function book(e) {
     e.preventDefault();
     setError("");
+    // Buka tab kosong saat masih berada dalam klik pengguna agar browser tidak
+    // memblokir WhatsApp setelah request simpan booking selesai.
+    let whatsappWindow = null;
 
     if (!user) {
       setModal("login");
@@ -277,11 +403,13 @@ function App() {
       return;
     }
 
+    whatsappWindow = window.open("about:blank", "_blank");
+
     try {
       const d = await request("/bookings", {
         token,
         method: "POST",
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, routeDistanceKm: routeQuote?.distanceKm, distanceRatePerKm: routeQuote?.ratePerKm, quotedOneWay: routeQuote?.oneWayEstimate, quotedRoundTrip: routeQuote?.roundTripEstimate }),
       });
 
       const b = d.booking;
@@ -292,14 +420,18 @@ function App() {
         `Nama: ${user.name}`,
         `Telepon: ${form.contactPhone || user.phone || "-"}`,
         `Email: ${user.email}`,
-        `Layanan: ${b.serviceType === "rental" ? "Sewa kendaraan" : "Travel per kursi"}`,
+        `Layanan: ${b.serviceType === "rental" ? "Sewa armada" : "Travel"}`,
+        ...(b.serviceType === "rental" ? [`Pilihan sopir: ${form.rentalDriverOption === "with_driver" ? "Dengan sopir" : "Tanpa sopir"}`, `Tarif sewa per hari: ${money(b.rentalPricePerDaySnapshot)}`] : []),
         `Armada: ${b.vehicle?.name || vehicles.find((v) => v._id === form.vehicleId)?.name || "-"}`,
         `Tanggal: ${form.startDate} s.d. ${form.endDate}`,
         `Penjemputan: ${form.pickup}`,
         `Tujuan: ${form.destination}`,
         `Jumlah penumpang: ${form.passengerCount}`,
         `Jumlah kursi: ${form.serviceType === "travel" ? form.seats : "-"}`,
-        `Estimasi total: ${money(b.totalPrice)}`,
+        `Estimasi satu arah: ${money(b.oneWayEstimate || b.totalPrice)}`,
+        `Estimasi pergi-pulang: ${money(b.roundTripEstimate || (b.totalPrice * 2))}`,
+        `Jarak rute: ${b.routeDistanceKm || "-"} km`,
+        `Harga final: Menunggu keputusan owner`,
         `Catatan: ${form.customerNote || "-"}`,
         "",
         "Mohon konfirmasi ketersediaan, harga final, dan instruksi pembayaran melalui WhatsApp ini.",
@@ -309,11 +441,18 @@ function App() {
         `Pesanan ${b.code} sudah tercatat. WhatsApp akan dibuka untuk mengirim detail ke owner.`,
       );
 
-      window.location.assign(whatsappLink(WA_OWNER, msg));
+      const finalWhatsAppUrl = whatsappLink(WA_OWNER, msg);
+      if (whatsappWindow && !whatsappWindow.closed) {
+        whatsappWindow.location.href = finalWhatsAppUrl;
+      } else {
+        // Fallback jika browser menolak tab baru.
+        window.location.href = finalWhatsAppUrl;
+      }
 
       setForm(emptyBooking);
       await loadRole();
     } catch (e) {
+      if (whatsappWindow && !whatsappWindow.closed) whatsappWindow.close();
       setError(e.message);
     }
   }
@@ -392,11 +531,33 @@ function App() {
       return;
     }
 
+    if (!vehicleForm.rentalEnabled && !vehicleForm.travelEnabled) {
+      setError("Aktifkan minimal satu jenis layanan untuk armada ini.");
+      return;
+    }
+    if (vehicleForm.rentalEnabled && (
+      Number(vehicleForm.rentalWithDriverPricePerDay || vehicleForm.pricePerDay || 0) <= 0 ||
+      Number(vehicleForm.rentalWithoutDriverPricePerDay || 0) <= 0
+    )) {
+      setError("Isi harga sewa harian dengan sopir dan tanpa sopir.");
+      return;
+    }
+    if (vehicleForm.travelEnabled && Number(vehicleForm.distanceRatePerKm || 0) <= 0) {
+      setError("Isi tarif perjalanan per kilometer untuk layanan travel.");
+      return;
+    }
+
     const payload = {
       ...vehicleForm,
       capacity: Number(vehicleForm.capacity),
-      pricePerDay: Number(vehicleForm.pricePerDay || 0),
+      rentalWithDriverPricePerDay: Number(vehicleForm.rentalWithDriverPricePerDay || vehicleForm.pricePerDay || 0),
+      rentalWithoutDriverPricePerDay: Number(vehicleForm.rentalWithoutDriverPricePerDay || 0),
+      pricePerDay: Number(vehicleForm.rentalWithDriverPricePerDay || vehicleForm.pricePerDay || 0),
+      rentalEnabled: Boolean(vehicleForm.rentalEnabled),
+      travelEnabled: Boolean(vehicleForm.travelEnabled),
       pricePerSeat: Number(vehicleForm.pricePerSeat || 0),
+      distanceRatePerKm: Number(vehicleForm.distanceRatePerKm || 0),
+      minimumTripFare: Number(vehicleForm.minimumTripFare || 0),
     };
 
     try {
@@ -432,8 +593,14 @@ function App() {
       category: v.category,
       plateNumber: v.plateNumber,
       capacity: v.capacity,
+      rentalEnabled: v.rentalEnabled !== false,
+      travelEnabled: v.travelEnabled !== false,
+      rentalWithDriverPricePerDay: v.rentalWithDriverPricePerDay ?? v.pricePerDay ?? 0,
+      rentalWithoutDriverPricePerDay: v.rentalWithoutDriverPricePerDay ?? 0,
       pricePerDay: v.pricePerDay ?? 0,
       pricePerSeat: v.pricePerSeat ?? 0,
+      distanceRatePerKm: v.distanceRatePerKm ?? 0,
+      minimumTripFare: v.minimumTripFare ?? 0,
       description: v.description || "",
       imageUrl: v.imageUrl || "",
     });
@@ -508,6 +675,27 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    setRouteQuote(null);
+    setRouteError("");
+    if (form.serviceType !== "travel" || !form.vehicleId || !form.pickup.trim() || !form.destination.trim() || !form.pickupCoordinates || !form.destinationCoordinates) return;
+    const timer = setTimeout(async () => {
+      setRouteLoading(true);
+      try {
+        const quote = await request("/routes/quote", {
+          method: "POST",
+          body: JSON.stringify({ vehicleId: form.vehicleId, pickup: form.pickup, destination: form.destination, pickupCoordinates: form.pickupCoordinates, destinationCoordinates: form.destinationCoordinates }),
+        });
+        setRouteQuote(quote);
+      } catch (e) {
+        setRouteError(e.message);
+      } finally {
+        setRouteLoading(false);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [form.serviceType, form.vehicleId, form.pickup, form.destination, form.pickupCoordinates, form.destinationCoordinates]);
+
   const selectedVehicle = vehicles.find((v) => v._id === form.vehicleId);
 
   const estimate = useMemo(() => {
@@ -516,9 +704,7 @@ function App() {
     }
 
     if (form.serviceType === "travel") {
-      return (
-        Number(selectedVehicle.pricePerSeat || 0) * Number(form.seats || 0)
-      );
+      return Number(routeQuote?.oneWayEstimate || 0);
     }
 
     const days = Math.max(
@@ -528,13 +714,16 @@ function App() {
       ) + 1,
     );
 
-    return Number(selectedVehicle.pricePerDay || 0) * days;
+    const dailyRate = form.rentalDriverOption === "with_driver" ? (selectedVehicle.rentalWithDriverPricePerDay ?? selectedVehicle.pricePerDay ?? 0) : (selectedVehicle.rentalWithoutDriverPricePerDay ?? 0);
+    return Number(dailyRate || 0) * days;
   }, [
     selectedVehicle,
     form.serviceType,
     form.startDate,
     form.endDate,
     form.seats,
+    form.rentalDriverOption,
+    routeQuote,
   ]);
 
   return (
@@ -731,7 +920,7 @@ function App() {
               <button
                 type="button"
                 className={form.serviceType === "rental" ? "selected" : ""}
-                onClick={() => update("serviceType", "rental")}
+                onClick={() => setForm((f) => ({ ...f, serviceType: "rental", vehicleId: "" }))}
               >
                 <CarFront /> Sewa kendaraan
               </button>
@@ -739,7 +928,7 @@ function App() {
               <button
                 type="button"
                 className={form.serviceType === "travel" ? "selected" : ""}
-                onClick={() => update("serviceType", "travel")}
+                onClick={() => setForm((f) => ({ ...f, serviceType: "travel", vehicleId: "" }))}
               >
                 <Users /> Travel per kursi
               </button>
@@ -757,7 +946,7 @@ function App() {
                 >
                   <option value="">Pilih armada</option>
                   {vehicles
-                    .filter((v) => v.active !== false)
+                    .filter((v) => v.active !== false && (form.serviceType === "rental" ? v.rentalEnabled !== false : v.travelEnabled !== false))
                     .map((v) => (
                       <option value={v._id} key={v._id}>
                         {v.name} — {v.category}
@@ -765,6 +954,16 @@ function App() {
                     ))}
                 </select>
               </label>
+
+              {form.serviceType === "rental" && (
+                <label>
+                  Pilihan sopir
+                  <select required value={form.rentalDriverOption} onChange={(e) => update("rentalDriverOption", e.target.value)}>
+                    <option value="with_driver">Dengan sopir</option>
+                    <option value="without_driver">Tanpa sopir</option>
+                  </select>
+                </label>
+              )}
 
               <label>
                 Jumlah penumpang
@@ -802,27 +1001,21 @@ function App() {
                 />
               </label>
 
-              <label>
-                Penjemputan
-                <input
-                  required
-                  maxLength="180"
-                  placeholder="Kota/alamat penjemputan"
-                  value={form.pickup}
-                  onChange={(e) => update("pickup", e.target.value)}
-                />
-              </label>
+              <LocationAutocomplete
+                label="Penjemputan"
+                placeholder="Cari alamat, tempat, atau nama lokasi"
+                value={form.pickup}
+                onChange={(value) => setForm((f) => ({ ...f, pickup: value, pickupCoordinates: null }))}
+                onSelect={(item) => update("pickupCoordinates", { lat: item.lat, lon: item.lon })}
+              />
 
-              <label>
-                Tujuan
-                <input
-                  required
-                  maxLength="180"
-                  placeholder="Kota/alamat tujuan"
-                  value={form.destination}
-                  onChange={(e) => update("destination", e.target.value)}
-                />
-              </label>
+              <LocationAutocomplete
+                label="Tujuan"
+                placeholder="Cari alamat atau tempat tujuan"
+                value={form.destination}
+                onChange={(value) => setForm((f) => ({ ...f, destination: value, destinationCoordinates: null }))}
+                onSelect={(item) => update("destinationCoordinates", { lat: item.lat, lon: item.lon })}
+              />
 
               <label>
                 Nomor WhatsApp aktif
@@ -863,8 +1056,40 @@ function App() {
                 bukti pembayaran bila diperlukan.
               </span>
 
-              {estimate > 0 && (
-                <strong>Estimasi biaya: {money(estimate)}</strong>
+              {form.serviceType === "rental" && (
+                <div className="route-quote">
+                  <b>Estimasi biaya sewa armada</b>
+                  {!selectedVehicle || !form.startDate || !form.endDate ? (
+                    <span>Pilih armada serta tanggal mulai dan selesai untuk melihat estimasi harga.</span>
+                  ) : (
+                    <>
+                      <span>
+                        {form.rentalDriverOption === "with_driver" ? "Dengan sopir" : "Tanpa sopir"} ·{" "}
+                        {Math.max(1, Math.floor((new Date(form.endDate) - new Date(form.startDate)) / 86400000) + 1)} hari
+                      </span>
+                      <strong>Total estimasi: {money(estimate)}</strong>
+                      {estimate <= 0 && <small className="error-text">Harga untuk pilihan ini belum diatur. Silakan hubungi owner.</small>}
+                    </>
+                  )}
+                  <small>Estimasi dihitung dari tarif harian armada. Harga final dikonfirmasi owner.</small>
+                </div>
+              )}
+
+              {form.serviceType === "travel" && (
+                <>
+                  {routeLoading && <strong>Menghitung jarak rute jalan...</strong>}
+                  {routeError && <small className="error-text">{routeError}</small>}
+                  {routeQuote && (
+                    <div className="route-quote">
+                      <b>Estimasi berdasarkan rute jalan</b>
+                      <span>Jarak: {routeQuote.distanceKm} km · Perkiraan waktu: {routeQuote.durationText}</span>
+                      <strong>Satu arah: {money(routeQuote.oneWayEstimate)}</strong>
+                      <strong>Pergi-pulang: {money(routeQuote.roundTripEstimate)}</strong>
+                      <small>Harga final dan jenis perjalanan ditentukan owner setelah permintaan masuk.</small>
+                      <small className="map-attribution">Pencarian lokasi: Geoapify · Data peta: © OpenStreetMap contributors · Rute: openrouteservice</small>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -879,8 +1104,20 @@ function App() {
               />
             </label>
 
-            <button className="primary full">
-              Simpan pesanan & kirim ke WhatsApp <MessageCircle size={17} />
+            <button
+              className="primary full"
+              type="submit"
+              disabled={
+                form.serviceType === "travel"
+                  ? (!routeQuote || routeLoading)
+                  : (!selectedVehicle || !form.startDate || !form.endDate || estimate <= 0)
+              }
+            >
+              {form.serviceType === "travel" && routeLoading
+                ? "Menghitung rute..."
+                : form.serviceType === "travel" && !routeQuote
+                  ? "Pilih lokasi dan tunggu estimasi rute"
+                  : "Simpan pesanan & kirim ke WhatsApp"} <MessageCircle size={17} />
             </button>
 
             <small>
@@ -1068,41 +1305,35 @@ function App() {
                   />
                 </label>
 
-                <label>
-                  Harga sewa per hari (Rp)
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    placeholder="Contoh: 750000"
-                    value={vehicleForm.pricePerDay}
-                    onChange={(e) =>
-                      setVehicleForm({
-                        ...vehicleForm,
-                        pricePerDay: e.target.value,
-                      })
-                    }
-                  />
-                  <small>Tarif satu kendaraan untuk satu hari.</small>
-                </label>
+                <div className="vehicle-description">
+                  <b>Layanan yang tersedia untuk armada ini</b>
+                  <label><input type="checkbox" checked={vehicleForm.rentalEnabled !== false} onChange={(e) => setVehicleForm({ ...vehicleForm, rentalEnabled: e.target.checked })} /> Sewa armada</label>
+                  <label><input type="checkbox" checked={vehicleForm.travelEnabled !== false} onChange={(e) => setVehicleForm({ ...vehicleForm, travelEnabled: e.target.checked })} /> Travel</label>
+                </div>
 
-                <label>
-                  Harga travel per kursi (Rp)
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    placeholder="Contoh: 150000"
-                    value={vehicleForm.pricePerSeat}
-                    onChange={(e) =>
-                      setVehicleForm({
-                        ...vehicleForm,
-                        pricePerSeat: e.target.value,
-                      })
-                    }
-                  />
-                  <small>Tarif satu penumpang untuk satu kursi.</small>
-                </label>
+                {vehicleForm.rentalEnabled !== false && <>
+                  <h4>Harga sewa armada (per hari)</h4>
+                  <label>Dengan sopir (Rp)
+                    <input type="number" min="0" required value={vehicleForm.rentalWithDriverPricePerDay} onChange={(e) => setVehicleForm({ ...vehicleForm, rentalWithDriverPricePerDay: e.target.value })} placeholder="Contoh: 750000" />
+                  </label>
+                  <label>Tanpa sopir (Rp)
+                    <input type="number" min="0" required value={vehicleForm.rentalWithoutDriverPricePerDay} onChange={(e) => setVehicleForm({ ...vehicleForm, rentalWithoutDriverPricePerDay: e.target.value })} placeholder="Contoh: 500000" />
+                  </label>
+                </>}
+
+                {vehicleForm.travelEnabled !== false && <>
+                  <h4>Tarif layanan travel</h4>
+                  <label>Tarif perjalanan per kilometer (Rp)
+                    <input type="number" min="0" required value={vehicleForm.distanceRatePerKm} onChange={(e) => setVehicleForm({ ...vehicleForm, distanceRatePerKm: e.target.value })} placeholder="Contoh: 5000" />
+                    <small>Tarif dihitung berdasarkan jarak rute.</small>
+                  </label>
+                  <label>Tarif minimum perjalanan (Rp)
+                    <input type="number" min="0" value={vehicleForm.minimumTripFare} onChange={(e) => setVehicleForm({ ...vehicleForm, minimumTripFare: e.target.value })} placeholder="Contoh: 150000" />
+                  </label>
+                  <label>Harga travel per kursi (opsional, data lama)
+                    <input type="number" min="0" value={vehicleForm.pricePerSeat} onChange={(e) => setVehicleForm({ ...vehicleForm, pricePerSeat: e.target.value })} placeholder="Tidak digunakan untuk tarif berbasis kilometer" />
+                  </label>
+                </>}
 
                 <label className="vehicle-description">
                   Deskripsi / fasilitas
@@ -1230,8 +1461,7 @@ function App() {
                         {v.category} · {v.plateNumber} · {v.capacity} penumpang
                       </span>
                       <span>
-                        Sewa: {money(v.pricePerDay)}/hari · Travel:{" "}
-                        {money(v.pricePerSeat)}/kursi
+                        Sewa sopir: {money(v.rentalWithDriverPricePerDay ?? v.pricePerDay)}/hari · Tanpa sopir: {money(v.rentalWithoutDriverPricePerDay)}/hari · Travel: {money(v.distanceRatePerKm)}/km
                       </span>
                       <span
                         className={
@@ -1563,11 +1793,13 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                 {new Date(b.endDate).toLocaleDateString("id-ID")}
                 <br />
                 <small>{b.passengerCount} penumpang</small>
+                {b.serviceType === "rental" && <small>{b.rentalDriverOption === "with_driver" ? "Dengan sopir" : "Tanpa sopir"} · {money(b.rentalPricePerDaySnapshot)}/hari</small>}
               </td>
 
               <td>
                 <select
                   value={b.driver?._id || ""}
+                  disabled={b.serviceType === "rental" && b.rentalDriverOption === "without_driver"}
                   onChange={(e) =>
                     onAction(b._id, { driverId: e.target.value })
                   }
@@ -1641,7 +1873,18 @@ function OwnerBookings({ bookings, drivers, onAction }) {
                 />
               </td>
 
-              <td>{money(b.totalPrice)}</td>
+              <td>
+                <select value={b.tripDirection || "pending"} onChange={(e) => e.target.value !== "pending" && onAction(b._id, { tripDirection: e.target.value })}>
+                  <option value="pending">Tentukan perjalanan</option>
+                  <option value="one_way">Satu arah</option>
+                  <option value="round_trip">Pergi-pulang</option>
+                </select>
+                <small>Jarak: {b.routeDistanceKm || 0} km</small><br />
+                <small>1 arah: {money(b.oneWayEstimate || 0)}</small><br />
+                <small>PP: {money(b.roundTripEstimate || 0)}</small><br />
+                <b>{money(b.totalPrice)}</b>
+                <input type="number" min="0" aria-label="Harga final" placeholder="Harga final (Rp)" defaultValue={b.totalPrice} onBlur={(e) => { if (Number(e.target.value) !== Number(b.totalPrice)) onAction(b._id, { finalPrice: Number(e.target.value) }); }} />
+              </td>
             </tr>
           ))}
         </tbody>

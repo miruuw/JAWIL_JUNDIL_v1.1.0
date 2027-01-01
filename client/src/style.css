@@ -890,3 +890,16 @@ header .brand {
 header .menu {
   color: #ffffff !important;
 }
+
+/* Geoapify location recommendations */
+.location-autocomplete { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.location-hint { color: #168b4a; font-size: 12px; }
+.location-suggestions { position: absolute; z-index: 50; top: calc(100% - 2px); left: 0; right: 0; max-height: 260px; overflow-y: auto; background: #fff; border: 1px solid #d8e2dc; border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.14); padding: 5px; }
+.location-suggestion { width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 0; border-radius: 8px; background: #fff; color: #202923; text-align: left; cursor: pointer; font: inherit; }
+.location-suggestion:hover, .location-suggestion:focus { background: #edf7f0; }
+.location-suggestion svg { flex: 0 0 auto; margin-top: 2px; color: #168b4a; }
+.location-suggestion span { line-height: 1.4; }
+
+.location-error { display: block; color: #b42318; font-size: 12px; line-height: 1.45; }
+
+.map-attribution { display:block; color:#68736c; font-size:10px; line-height:1.4; }
