@@ -479,6 +479,7 @@ function App() {
     }
 
     // Tampilkan preview langsung dari file lokal, tanpa menunggu upload R2.
+    const previousPreview = imagePreview || vehicleForm.imageUrl || "";
     const localPreview = URL.createObjectURL(file);
     setImagePreview(localPreview);
 
@@ -510,11 +511,14 @@ function App() {
       }));
 
       setImagePreview(result.publicUrl);
+      URL.revokeObjectURL(localPreview);
       setNotice(
         "Foto berhasil diunggah dan siap disimpan bersama data armada.",
       );
     } catch (e) {
       console.error("Upload image error:", e);
+      URL.revokeObjectURL(localPreview);
+      setImagePreview(previousPreview);
       setError(e.message || "Gagal mengunggah gambar.");
     } finally {
       setUploading(false);
@@ -573,6 +577,7 @@ function App() {
       minimumTripFare: Number(vehicleForm.minimumTripFare || 0),
     };
 
+    const wasEditing = Boolean(editingId);
     try {
       const savedVehicle = await request(
         editingId ? `/owner/vehicles/${editingId}` : "/owner/vehicles",
@@ -601,7 +606,7 @@ function App() {
       await loadPublic();
 
       setNotice(
-        editingId ? "Data armada diperbarui." : "Armada berhasil ditambahkan.",
+        wasEditing ? "Data armada berhasil diperbarui." : "Armada berhasil ditambahkan.",
       );
     } catch (e) {
       setError(e.message);

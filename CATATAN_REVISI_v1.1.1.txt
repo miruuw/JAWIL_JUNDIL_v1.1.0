@@ -1,0 +1,16 @@
+JAWIL JUNDIL v1.1.1 — PERBAIKAN UPLOAD / EDIT ARMADA
+
+Perubahan:
+1. Preview lokal dibuat sementara saat memilih file; jika upload gagal, preview kembali ke foto sebelumnya.
+2. Object URL preview lokal dilepas setelah upload sukses/gagal agar tidak menumpuk di browser.
+3. Mode tambah/edit disimpan sebelum form direset sehingga notifikasi sukses sesuai tindakan.
+4. Backend memeriksa signature JPEG/PNG/WebP, bukan hanya header Content-Type.
+5. Endpoint tambah/edit armada memakai allow-list field, normalisasi angka, dan validasi URL foto HTTPS.
+6. Error validasi backend dikembalikan sebagai HTTP 4xx yang sesuai.
+
+PENTING:
+- File .env tidak disertakan. Isi kembali environment lokal dari secret manager/catatan aman milikmu.
+- Pastikan R2_PUBLIC_URL adalah domain publik bucket yang benar dan dapat diakses.
+- Build frontend: masuk folder client, jalankan npm ci lalu npm run build.
+- Backend: masuk folder server, jalankan npm ci lalu npm start.
+- Perubahan ini belum diuji terhadap kredensial live MongoDB/Cloudflare/Geoapify/ORS. Lakukan smoke test di staging sebelum production.

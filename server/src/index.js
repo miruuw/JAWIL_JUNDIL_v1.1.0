@@ -948,6 +948,23 @@ app.put(
       return res.status(413).json({ message: 'Ukuran gambar maksimal 8 MB.' });
     }
 
+    // Validasi signature file agar ekstensi/MIME palsu tidak tersimpan sebagai gambar.
+    const isJpeg = req.body.length >= 3 &&
+      req.body[0] === 0xff && req.body[1] === 0xd8 && req.body[2] === 0xff;
+    const isPng = req.body.length >= 8 &&
+      req.body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const isWebp = req.body.length >= 12 &&
+      req.body.toString('ascii', 0, 4) === 'RIFF' &&
+      req.body.toString('ascii', 8, 12) === 'WEBP';
+
+    if (
+      (contentType === 'image/jpeg' && !isJpeg) ||
+      (contentType === 'image/png' && !isPng) ||
+      (contentType === 'image/webp' && !isWebp)
+    ) {
+      return res.status(400).json({ message: 'Isi file tidak sesuai dengan format gambar yang dipilih.' });
+    }
+
     const key = `vehicles/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${extension}`;
     const publicBase = String(process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
 
@@ -1119,12 +1136,62 @@ app.get('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res)
    18. OWNER ADD VEHICLE
 ===================================================== */
 
-app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const payload = { ...req.body };
-  if (typeof payload.imageUrl === 'string') {
-    payload.imageUrl = payload.imageUrl.trim();
+const vehicleFields = [
+  'name', 'category', 'plateNumber', 'capacity', 'description', 'imageUrl',
+  'rentalEnabled', 'travelEnabled', 'rentalWithDriverPricePerDay',
+  'rentalWithoutDriverPricePerDay', 'pricePerDay', 'pricePerSeat',
+  'distanceRatePerKm', 'minimumTripFare', 'active'
+];
+
+function sanitizeVehiclePayload(body = {}) {
+  const payload = {};
+  for (const field of vehicleFields) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) payload[field] = body[field];
   }
 
+  for (const field of [
+    'capacity', 'rentalWithDriverPricePerDay', 'rentalWithoutDriverPricePerDay',
+    'pricePerDay', 'pricePerSeat', 'distanceRatePerKm', 'minimumTripFare'
+  ]) {
+    if (payload[field] !== undefined) {
+      const value = Number(payload[field]);
+      if (!Number.isFinite(value) || value < 0) {
+        const error = new Error(`Nilai ${field} tidak valid.`);
+        error.status = 400;
+        throw error;
+      }
+      payload[field] = value;
+    }
+  }
+
+  for (const field of ['rentalEnabled', 'travelEnabled', 'active']) {
+    if (payload[field] !== undefined) payload[field] = Boolean(payload[field]);
+  }
+
+  for (const field of ['name', 'category', 'plateNumber', 'description', 'imageUrl']) {
+    if (typeof payload[field] === 'string') payload[field] = payload[field].trim();
+  }
+
+  if (payload.imageUrl && !/^https:\/\//i.test(payload.imageUrl)) {
+    const error = new Error('URL foto armada harus menggunakan HTTPS.');
+    error.status = 400;
+    throw error;
+  }
+  if (payload.name !== undefined && !payload.name) {
+    const error = new Error('Nama armada wajib diisi.');
+    error.status = 400;
+    throw error;
+  }
+  if (payload.plateNumber !== undefined && !payload.plateNumber) {
+    const error = new Error('Nomor polisi wajib diisi.');
+    error.status = 400;
+    throw error;
+  }
+  return payload;
+}
+
+app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res) => {
+  const payload = sanitizeVehiclePayload(req.body);
   const vehicle = await Vehicle.create(payload);
   res.status(201).json(vehicle);
 }));
@@ -1134,12 +1201,7 @@ app.post('/api/owner/vehicles', auth, allow('owner'), asyncRoute(async (req, res
 ===================================================== */
 
 app.put('/api/owner/vehicles/:id', auth, allow('owner'), asyncRoute(async (req, res) => {
-  const payload = { ...req.body };
-
-  // Simpan URL R2 secara eksplisit bersama perubahan data armada.
-  if (typeof payload.imageUrl === 'string') {
-    payload.imageUrl = payload.imageUrl.trim();
-  }
+  const payload = sanitizeVehiclePayload(req.body);
 
   const vehicle = await Vehicle.findByIdAndUpdate(
     req.params.id,
@@ -1559,6 +1621,10 @@ app.use((err, req, res, next) => {
     return res.status(413).json({
       message: 'Ukuran gambar terlalu besar. Maksimal 8 MB.'
     });
+  }
+
+  if (Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({ message: err.message });
   }
 
   res.status(500).json({
